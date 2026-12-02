@@ -224,10 +224,9 @@ def add_cover(doc):
 
     meta = [
         ("姓名", "薛雅心"),
-        ("学号", "【待填】"),
         ("项目", "DDL Guard（捏住那只虫子）"),
         ("日期", "2026 年 12 月"),
-        ("仓库", "https://github.com/【待填】/ddl-guard"),
+        ("仓库", "https://github.com/chawaicha/ddl-guard"),
     ]
     for k, v in meta:
         p = doc.add_paragraph()

@@ -2,13 +2,13 @@
 /**
  * 统一模型出口（唯一允许调模型的地方）
  *
- * 走的是 DeepWorks 自带的模型网关（DeepFoundry / tokenhub），
- * 凭证直接读 DeepWorks 运行时写下的 provider 配置：
- *    %APPDATA%/com.deepexi.deepworks/deepworks-engine-data/config/opencode/deepworks-runtime/dth-auth.json
+ * 两种接法，优先级从高到低：
+ *   1. 环境变量 / ddl-guard/.env 里的 DDLG_LLM_*（可直接接 DeepSeek 等 OpenAI 兼容接口）
+ *   2. DeepWorks 自带网关：凭证读运行时写下的 dth-auth.json
  *
  * 这样做的原因：
  *   - 不往仓库里塞任何密钥
- *   - 用的就是平台给的模型和平台积分，不是另开一个账号
+ *   - 平台模式和直连模式共用同一个出口，业务代码不用改
  *
  * 用法：
  *   import { chat } from "./llm.mjs";
@@ -19,7 +19,31 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WORKSPACE = resolve(HERE, "../../../..");
+const ENV_FILE = join(WORKSPACE, "ddl-guard", ".env");
+
+/** 只补 DDLG_*，且不覆盖已经存在的环境变量：这样 .env 和命令行两种方式都能用 */
+function loadEnvFile() {
+  if (!existsSync(ENV_FILE)) return;
+  try {
+    const raw = readFileSync(ENV_FILE, "utf8").replace(/^\uFEFF/, "");
+    for (const line of raw.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (!m) continue;
+      const k = m[1];
+      if (!k.startsWith("DDLG_")) continue;
+      const v = m[2].trim().replace(/^["']|["']$/g, "");
+      if (v && !process.env[k]) process.env[k] = v;
+    }
+  } catch {
+    /* 没有 .env 或读不了，就走平台凭证 */
+  }
+}
+loadEnvFile();
 
 const GATEWAY = process.env.DDLG_LLM_BASE || "https://tokenhub.deepexios.cn/gateway/api/v1";
 const MODEL = process.env.DDLG_LLM_MODEL || "DeepSeek-V4.1-Flash";

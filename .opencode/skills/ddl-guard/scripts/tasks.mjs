@@ -206,7 +206,7 @@ const env = {
 const SB_URL = (env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
 // 兼容旧项目里的 SUPABASE_KEY 写法
 const SB_KEY = (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY || "").trim();
-const USE_SUPABASE = Boolean(SB_URL && SB_KEY);
+const USE_SUPABASE = Boolean(SB_URL && SB_KEY) && !process.env.DDLG_OFFLINE;
 
 /* ---------------- 时间工具 ----------------
  * bjParts / bjTime / bjHm / bjDow / fmtLocal / toIso / parseUserTime 都在 plan.mjs。
@@ -1584,18 +1584,20 @@ async function cmdDigest() {
   const settings = readSettingsFile();
   if (String(settings.lastDigest || "") === todayKey) return emit([]);
 
-  const today2200 = bjTime(t.y, t.m, t.d, 22, 0);
+  const digestAt = /^\d{1,2}:\d{2}$/.test(String(settings.digestAt || "")) ? String(settings.digestAt) : "22:00";
+  const [digestHour, digestMinute] = digestAt.split(":").map(Number);
+  const todayDigest = bjTime(t.y, t.m, t.d, digestHour, digestMinute);
   let ty = t.y;
   let tm = t.m;
   let td = t.d;
-  if (nowMs < today2200) {
+  if (nowMs < todayDigest) {
     const y = bjParts(nowMs - 86400e3);
     ty = y.y;
     tm = y.m;
     td = y.d;
   }
   // 再往前就不补了
-  if (nowMs - bjTime(ty, tm, td, 22, 0) > 36 * 3600e3) return emit([]);
+  if (nowMs - bjTime(ty, tm, td, digestHour, digestMinute) > 36 * 3600e3) return emit([]);
 
   const dayKey = key(ty, tm, td);
   if (String(settings.lastDigest || "") === dayKey) return emit([]);
@@ -2227,6 +2229,13 @@ async function cmdEdit() {
     const title = String(process.argv[ti + 1] || "").trim().replace(/\s+/g, " ").slice(0, 60);
     if (!title) throw new Error("内容不能空着");
     if (title !== row.title) patch.title = title;
+  }
+
+  // 详细说明（action）：允许清空
+  const actionRaw = argOf("--action");
+  if (actionRaw !== null) {
+    const action = String(actionRaw || "").trim().slice(0, 200);
+    if (action !== (row.action || "")) patch.action = action || null;
   }
 
   const clearDue = process.argv.includes("--due-clear");

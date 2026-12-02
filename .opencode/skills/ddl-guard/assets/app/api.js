@@ -260,6 +260,10 @@
         S.chaseMin = Number(st.chase.minutes) || 60;
         if (typeof paintChaseSetting === "function") paintChaseSetting();
       }
+      if (st && st.digestAt) {
+        S.digestAt = st.digestAt;
+        if (typeof paintDigestSetting === "function") paintDigestSetting();
+      }
     } catch {}
     S.health = "ok";
     S.done.clear();
@@ -297,6 +301,20 @@
           shot: r.shot || "",
           shotSrc: r.shotSrc || "",
           note: r.note || "",
+        });
+      }
+    } catch {}
+    // 备忘：从本机 keep.json 载入（以前只在内存，刷新即空）
+    try {
+      const kp = await get("/api/keep");
+      for (const r of kp.items || []) {
+        KEEP.push({
+          id: r.id || "k" + Math.random().toString(36).slice(2, 8),
+          title: r.title || "（没有标题）",
+          src: r.src || "手动记的",
+          snip: r.snip || "",
+          raw: r.raw || "",
+          at: Number(r.at) || Date.now(),
         });
       }
     } catch {}
@@ -690,6 +708,118 @@
           btn.textContent = label || "记下";
         }
       }
+    };
+
+    /* ---- 备忘：落 data/keep.json，刷新不丢 ---- */
+    submitKeep = async function () {
+      const raw = $("#keepAddText").value.trim();
+      if (!raw) {
+        toast("写一句要留底的内容就行：图书馆 11/25 起 22:00 闭馆");
+        $("#keepAddText").focus();
+        return;
+      }
+      try {
+        await post("/api/keep", {
+          title: keepTitle(raw),
+          src: "手动记的",
+          snip: raw.replace(/\s+/g, " ").trim().slice(0, 64),
+          raw,
+          at: Date.now(),
+        });
+        $("#keepAddModal").classList.remove("on");
+        if (S.view !== "keep") S.view = "keep";
+        await reload();
+        toast(`已记进备忘「${keepTitle(raw)}」· 不进今天，也不提醒`);
+      } catch (e) {
+        toast("没存上：" + e.message);
+      }
+    };
+
+    delKeep = async function (id) {
+      try {
+        await post("/api/keep", { del: String(id) });
+        await reload();
+        toast("已删掉这条记录");
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+
+    // app.js 把「记下」直接绑到了旧函数，替换后要重新绑一次
+    const keepAddBtn = $("#keepAddOk");
+    if (keepAddBtn) keepAddBtn.onclick = submitKeep;
+
+    saveKeepAsTask = async function (id) {
+      const k = KEEP.find((x) => String(x.id) === String(id));
+      if (!k) return;
+      const row = $(`[data-keep-item="${id}"]`);
+      if (!row) return;
+      const ti = row.querySelector("[data-keep-title]");
+      const du = row.querySelector("[data-keep-due]");
+      const title = (ti.value || "").trim();
+      if (!title) {
+        ti.style.borderColor = "var(--red)";
+        ti.focus();
+        toast("写个任务名称，再放进去");
+        return;
+      }
+      const rawDue = (du.value || "").trim();
+      let dueAt = null;
+      if (rawDue) {
+        const pr = parseWhenText(rawDue, { mode: "due" });
+        if (!pr.ok) {
+          du.classList.add("bad");
+          du.focus();
+          toast("那个时间没听懂，比如「明晚八点」");
+          return;
+        }
+        dueAt = new Date(pr.ms).toISOString();
+      }
+      try {
+        await create({ title, action: k.snip || null, due_at: dueAt, source_text: k.raw || null });
+        await post("/api/keep", { del: String(id) });
+        await reload();
+        toast(`已变成任务「${title}」`);
+      } catch (e) {
+        toast("没存上：" + e.message);
+      }
+    };
+
+    /* ---- 待确认：状态与交付字段落盘（以前只改内存） ---- */
+    const _cfSetState = cfSetState;
+    cfSetState = function (id, state, msg) {
+      _cfSetState(id, state, msg);
+      post("/api/conf", { id, state }).catch((e) => toast("状态没保存：" + e.message));
+    };
+    let cfSaveTimer = null;
+    document.addEventListener("input", (e) => {
+      const el = e.target.closest && e.target.closest("[data-cf-to],[data-cf-ch-in],[data-cf-note]");
+      if (!el) return;
+      const id = el.dataset.cfTo || el.dataset.cfChIn || el.dataset.cfNote;
+      const c = CONF.find((x) => x.id === id);
+      if (!c) return;
+      if (el.dataset.cfTo) c.to = el.value;
+      if (el.dataset.cfChIn) c.ch = el.value;
+      if (el.dataset.cfNote) c.note = el.value;
+      clearTimeout(cfSaveTimer);
+      cfSaveTimer = setTimeout(() => {
+        post("/api/conf", { id, to: c.to, ch: c.ch, note: c.note, shot: c.shot, shotSrc: c.shotSrc }).catch(() => {});
+      }, 500);
+    });
+
+    /* ---- 详细说明：落库（以前只改内存） ---- */
+    document.addEventListener("change", (e) => {
+      if (!e.target || e.target.id !== "fSub") return;
+      const id = curDrawerId;
+      if (!id) return;
+      edit(id, { action: String(e.target.value || "").trim() }).catch((err) => toast("说明没保存：" + err.message));
+    });
+
+    /* ---- 盘点时间：落 settings.json ---- */
+    const _setDigestAt = setDigestAt;
+    setDigestAt = function (v) {
+      _setDigestAt(v);
+      post("/api/settings", { digestAt: v }).catch((e) => toast("盘点时间没保存：" + e.message));
     };
 
   }

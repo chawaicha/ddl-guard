@@ -237,6 +237,20 @@ function readChaseDefaults() {
   return { enabled, minutes, isDefault: !c };
 }
 
+const SETTINGS_FILE = join(WORKSPACE, "ddl-guard", "data", "settings.json");
+function readSettingsRaw() {
+  try {
+    return JSON.parse(readFileSync(SETTINGS_FILE, "utf8").replace(/^\uFEFF/, "")) || {};
+  } catch {
+    return {};
+  }
+}
+function writeSettingsRaw(patch) {
+  const s = { ...readSettingsRaw(), ...patch };
+  mkdirSync(dirname(SETTINGS_FILE), { recursive: true });
+  writeFileSync(SETTINGS_FILE, JSON.stringify(s, null, 2), "utf8");
+}
+
 /* ---------------- 拆解（「AI 帮我开个头」） ---------------- */
 //
 // 规则住在 references/step-rules.md，模型走 llm.mjs（DeepWorks 自己的网关）。
@@ -600,6 +614,7 @@ const CHECKS_FILE = join(WORKSPACE, "ddl-guard", "data", "checks.json");
 /* 「待确认」：勾掉带核对项的任务后用户选「是」的那些条。和核对项一样落本地 JSON，
    不为了这件事逼用户去跑 SQL。 */
 const CONF_FILE = join(WORKSPACE, "ddl-guard", "data", "conf.json");
+const KEEP_FILE = join(WORKSPACE, "ddl-guard", "data", "keep.json");
 function readConf() {
   try {
     const j = JSON.parse(readFileSync(CONF_FILE, "utf8"));
@@ -611,6 +626,18 @@ function readConf() {
 function writeConf(list) {
   mkdirSync(dirname(CONF_FILE), { recursive: true });
   writeFileSync(CONF_FILE, JSON.stringify(list, null, 2), "utf8");
+}
+function readKeep() {
+  try {
+    const j = JSON.parse(readFileSync(KEEP_FILE, "utf8"));
+    return Array.isArray(j) ? j : [];
+  } catch {
+    return [];
+  }
+}
+function writeKeep(list) {
+  mkdirSync(dirname(KEEP_FILE), { recursive: true });
+  writeFileSync(KEEP_FILE, JSON.stringify(list.slice(0, 500), null, 2), "utf8");
 }
 function readChecks() {
   try {
@@ -1247,6 +1274,7 @@ const server = http.createServer(async (req, res) => {
     if (!id) return json(res, { ok: false, message: "缺少 id" }, 400);
     const params = [];
     if (typeof body.title === "string") params.push("--title", body.title);
+    if (typeof body.action === "string") params.push("--action", body.action);
     if (body.due_at === null) params.push("--due-clear");
     else if (typeof body.due_at === "string" && body.due_at) params.push("--due", body.due_at);
     // 追杀时刻：传总分钟数（截止前多少分钟），tasks.mjs 负责按 DDL 重算绝对时刻
@@ -1348,18 +1376,43 @@ const server = http.createServer(async (req, res) => {
           if (!r.ok) return json(res, { ok: false, message: r.message }, 400);
         }
       }
-      return json(res, { ok: true, ...readSettings(), chase: readChaseDefaults() });
+      // 盘点时间：22:00 可改，tasks.mjs digest 会读它
+      if (typeof body.digestAt === "string" && /^\d{1,2}:\d{2}$/.test(body.digestAt)) {
+        writeSettingsRaw({ digestAt: body.digestAt });
+      }
+      return json(res, {
+        ok: true,
+        ...readSettings(),
+        digestAt: readSettingsRaw().digestAt || "22:00",
+        chase: readChaseDefaults(),
+      });
     }
-    return json(res, { ok: true, ...readSettings(), chase: readChaseDefaults() });
+    return json(res, {
+      ok: true,
+      ...readSettings(),
+      digestAt: readSettingsRaw().digestAt || "22:00",
+      chase: readChaseDefaults(),
+    });
   }
 
-  // 「待确认」：列表 / 追加一条
+  // 「待确认」：列表 / 追加一条 / 更新一条（状态、交付字段）
   if (url.pathname === "/api/conf") {
     if (req.method === "GET") return json(res, { ok: true, items: readConf() });
     let body = {};
     try {
       body = JSON.parse((await readBody(req)) || "{}");
     } catch {}
+    // 有 id 没 title：更新已有记录（对方收到了 / 被退回了 / 交付字段）
+    if (body.id && body.title === undefined) {
+      const items = readConf();
+      const i = items.findIndex((x) => x && x.id === body.id);
+      if (i < 0) return json(res, { ok: false, message: "没找到这条" }, 404);
+      for (const k of ["state", "to", "ch", "note", "shot", "shotSrc", "waited"]) {
+        if (body[k] !== undefined) items[i][k] = body[k];
+      }
+      writeConf(items);
+      return json(res, { ok: true, item: items[i] });
+    }
     const title = String(body.title || "").trim();
     if (!title) return json(res, { ok: false, message: "缺标题" }, 400);
     const items = readConf();
@@ -1375,6 +1428,35 @@ const server = http.createServer(async (req, res) => {
     };
     items.unshift(rec);
     writeConf(items);
+    return json(res, { ok: true, item: rec });
+  }
+
+  // 「备忘」：只留记录，不进今天、不提醒。落 data/keep.json，刷新不丢。
+  if (url.pathname === "/api/keep") {
+    if (req.method === "GET") return json(res, { ok: true, items: readKeep() });
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)) || "{}");
+    } catch {}
+    if (body.del !== undefined) {
+      const before = readKeep();
+      const after = before.filter((x) => x && String(x.id) !== String(body.del));
+      writeKeep(after);
+      return json(res, { ok: true, removed: before.length - after.length });
+    }
+    const title = String(body.title || "").trim();
+    if (!title) return json(res, { ok: false, message: "缺标题" }, 400);
+    const items = readKeep();
+    const rec = {
+      id: "k" + Date.now(),
+      title: title.slice(0, 60),
+      src: String(body.src || "手动记的").slice(0, 40),
+      snip: String(body.snip || "").slice(0, 80),
+      raw: String(body.raw || "").slice(0, 4000),
+      at: Number(body.at) || Date.now(),
+    };
+    items.unshift(rec);
+    writeKeep(items);
     return json(res, { ok: true, item: rec });
   }
 

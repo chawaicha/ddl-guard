@@ -72,14 +72,8 @@ U校园 Unit 4 已开放，听说和读写两部分都要完成，周四中午12
 要求手写，包含原始数据表、误差分析和思考题，不接受电子版。
 逾期交来的不再批改，最后一次实验课会点名核对。`
 };
-let PENDING=[
- {id:'p1',src:'微信 · 今天 15:46',age:'12 分钟前',title:'心理健康课程心得提交',raw:`@所有人
-大学生心理健康课程心得请在明天下午16:00前提交到学习通，800字左右，文件名写“姓名+学号”。
-这次作业计入平时成绩，不要发到班级群。`},
- {id:'p2',src:'QQ · 今天 15:51',age:'7 分钟前',title:'校园指引志愿服务报名',raw:`【志愿服务部通知】
-本周日上午9:00在二食堂门口集合，参加校园指引志愿服务。
-需要报名的同学今晚20:00前在群里接龙，穿舒服的鞋，自带水杯。`}
-];
+/* 待处理/离线队列已移除：这里保留空数组，避免老代码引用时报错 */
+let PENDING=[];
 /* 备忘：只留个记录 —— 不进今天、不提醒、可搜。存满 30 天沉底，但不删 */
 const KEEP_BASE=Date.now(),KEEP_TTL=30*864e5;
 let keepSeq=100,keepEditId=null,keepQ='';
@@ -1211,13 +1205,8 @@ $('#capToggle').onclick=async()=>{
 function paintRail(){
   const paused=CAP.capture===false;
   const h=paused?{cls:'warn',txt:'● <b>已暂停</b>'}:HEALTH[S.health];
-  const queueN=PENDING.length;
   $('#liveBtn').className='live '+h.cls;
   $('#liveBtn').innerHTML=h.txt;
-  $('#offlineBar').classList.toggle('on',S.health==='bad');
-  const pb=$('#pendBtn');
-  pb.classList.toggle('hide',!queueN);
-  if(queueN)pb.innerHTML=`待处理 <b>${queueN}</b>`;
   const sup=[...S.supInfo.entries()].filter(([k,st])=>{
     const id=Number(String(k).split(':')[0]);
     return st&&st.exists&&!S.gone.has(id)&&T.some(t=>t.id===id);
@@ -2250,6 +2239,7 @@ function pendingHTML(p){
 }
 
 function paintPending(){
+  if(!$('#pendingList'))return;
   $('#pendingTitle').textContent=PENDING.length?`待处理 ${PENDING.length} 条`:'没有待处理';
   $('#pendingDone').textContent=PENDING.length?'先放着':'返回';
   $('#pendingList').innerHTML=PENDING.length
@@ -2348,25 +2338,12 @@ function paintDigestSetting(){
 
 function paintAutoSetting(){
   const box=$('#autoChips');if(!box)return;
-  const on=S.autoRemind,meta=$('#autoMeta'),btn=$('#autoToggle');
-  meta.textContent=on?`开着 · ${S.autoTiers.length} 档`:'已关闭';
-  meta.classList.toggle('warn',!on);
-  btn.textContent=on?'一键关闭':'重新打开';
-  btn.classList.toggle('on',!on);
-  const sorted=[...S.autoTiers].map((t,i)=>({t,i})).sort((a,b)=>tierMin(b.t)-tierMin(a.t));
-  box.classList.toggle('off',!on);
-  box.innerHTML=sorted.map(({t,i})=>`<button data-tier="${i}" ${on?'':'disabled'}>${tierLabel(t)}</button>`).join('')
-    +`<button data-tier="custom" class="${S.autoCustom&&on?'sel':''}" ${on?'':'disabled'}>自定义</button>`;
-  const showCustom=on&&S.autoCustom;
-  $('#autoCustom').classList.toggle('hide',!showCustom);
-  if(showCustom){
-    $('#autoTiers').innerHTML=S.autoTiers.map((t,i)=>`<div class="tier-row${t.u==='小时'?' is-hour':''}">
-      <span class="tn">${i+1}</span>
-      <input type="number" min="1" max="30" value="${t.n}" data-i="${i}" data-k="n" aria-label="第 ${i+1} 档提前数量">
-      <span class="unit"><select data-i="${i}" data-k="u" aria-label="第 ${i+1} 档单位"><option${t.u==='天'?' selected':''}>天</option><option${t.u==='小时'?' selected':''}>小时</option></select></span>
-      <span class="tw"><span class="tl">那天的</span><input type="text" value="${t.u==='天'?t.at:''}" placeholder="16:30" data-i="${i}" data-k="at" ${t.u==='天'?'':'disabled'} aria-label="第 ${i+1} 档时刻"></span>
-    </div>`).join('');
-  }
+  const meta=$('#autoMeta'),btn=$('#autoToggle');
+  if(meta){meta.textContent='固定策略';meta.classList.remove('warn')}
+  if(btn){btn.style.display='none';const row=btn.closest('.set-row');if(row)row.style.display='none'}
+  box.classList.remove('off');
+  box.innerHTML='<div class="mini" style="color:var(--faint);line-height:1.7">远期：3 天 / 1 天前的 16:30；临期：6 小时 / 3 小时前。当前版本固定，不支持自定义档位。</div>';
+  const custom=$('#autoCustom');if(custom)custom.classList.add('hide');
   paintChaseSetting();
   if(curDrawerId&&$('#drawer').classList.contains('on')){
     const sc=$('#drawer').scrollTop;openDrawer(curDrawerId,null,curDrawerKid);$('#drawer').scrollTop=sc;
@@ -2568,6 +2545,7 @@ $('#roachPreview').onclick=()=>{
 };
 
 function openPending(){
+  if(!$('#pendingModal'))return;
   pendingReturnFocus=document.activeElement;
   pendingEditId=null;
   paintPending();
@@ -2576,8 +2554,9 @@ function openPending(){
 }
 
 function closePending(){
-  const wasOpen=$('#pendingModal').classList.contains('on');
-  $('#pendingModal').classList.remove('on');
+  const m=$('#pendingModal');if(!m)return;
+  const wasOpen=m.classList.contains('on');
+  m.classList.remove('on');
   pendingEditId=null;
   if(wasOpen&&pendingReturnFocus&&pendingReturnFocus.isConnected)pendingReturnFocus.focus();
 }
@@ -2712,9 +2691,9 @@ function delKeep(id){
   toast('已删掉这条记录',()=>{KEEP.splice(i,0,k);paint();paintRail()});
 }
 
-$('#pendingClose').onclick=closePending;
-$('#pendingDone').onclick=closePending;
-$('#pendingModal').addEventListener('click',e=>{if(e.target===e.currentTarget)closePending()});
+if($('#pendingClose'))$('#pendingClose').onclick=closePending;
+if($('#pendingDone'))$('#pendingDone').onclick=closePending;
+if($('#pendingModal'))$('#pendingModal').addEventListener('click',e=>{if(e.target===e.currentTarget)closePending()});
 
 /* ---------- 动作 ---------- */
 function cfFlash(id){
@@ -3176,7 +3155,7 @@ document.addEventListener('keydown',e=>{
     if($('#roachModal').classList.contains('on')){e.preventDefault();roachNudge();return}
     if($('#originalModal').classList.contains('on')){closeOriginal();return}
     if($('#digestModal').classList.contains('on')){closeDigest();return}
-    if($('#pendingModal').classList.contains('on')){closePending();return}
+    if($('#pendingModal')&&$('#pendingModal').classList.contains('on')){closePending();return}
     closeDrawer();
     ['addModal','setModal','confAddModal','habitAddModal','keepAddModal'].forEach(k=>$('#'+k).classList.remove('on'));
     if(document.activeElement===$('#q')){$('#q').value='';S.q='';paint()}
@@ -3250,8 +3229,8 @@ const openSet=()=>{$('#setModal').classList.add('on');paintCapSetting();paintDig
 let chkDirty=false;
 /* 顶栏胶囊不再演示三态循环：点它直接到设置里的剪贴板开关 */
 $('#liveBtn').onclick=()=>{openSet();document.querySelector('#setModal .tabs [data-s="cap"]').click()};
-$('#pendBtn').onclick=openPending;
-$('#offlineFix').onclick=openSet;
+if($('#pendBtn'))$('#pendBtn').onclick=openPending;
+if($('#offlineFix'))$('#offlineFix').onclick=openSet;
 const setDnd=v=>{
   S.dnd=v;
   $('#dndBtn').classList.toggle('on',S.dnd);

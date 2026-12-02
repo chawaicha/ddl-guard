@@ -38,12 +38,27 @@ alarm.mjs  ── 每 60 秒 ──▶ tasks.mjs due ──▶ remind.mjs（温�
 ```
 
 - 规则不写在代码里：抽取、拆解、提醒策略都在 `.opencode/skills/ddl-guard/references/*.md`。
-- 模型调用只有一个出口：`scripts/llm.mjs`（默认走 DeepWorks 网关，也可用环境变量换成任意兼容网关）。
+- 模型调用只有一个出口：`scripts/llm.mjs`（读 `ddl-guard/.env` 的 `DDLG_LLM_*`，可直接接 DeepSeek；不配则用 DeepWorks 登录态）。
 - 提醒时刻计算是纯函数：`scripts/plan.mjs` + `scripts/tests/`，可以离线验证。
 
 ## 快速开始
 
 **要求**：Windows 10/11（弹窗部分依赖 Edge；命令行与页面本身是跨平台的）、Node.js ≥ 20.6。项目**没有 npm 依赖**，不需要 `npm install`。
+
+两种运行模式：
+
+- **配置模式**：有 `ddl-guard/.env`（Supabase + 模型）→ 任务写 Supabase，AI 直连你配的模型。双击根目录 `start.bat`。
+- **本地模式**：没有 `.env` → 任务写 `ddl-guard/data/tasks.jsonl`；`tools\start-demo.bat` 会强制本地（`DDLG_OFFLINE=1`），不碰云端。
+
+### 0. 30 秒看效果（不用配任何 key）
+
+```powershell
+node tools/seed-demo.mjs
+node .opencode/skills/ddl-guard/scripts/panel.mjs
+```
+
+`seed-demo.mjs` 会写入 3 条演示任务。第一条 10 分钟后截止，按追杀规则会被压到「现在 + 3 分钟」，所以打开面板后 3 分钟左右就能看到全屏追杀页，不用干等。
+Windows 也可以直接双击 `tools\start-demo.bat`（= 灌数据 + 起面板）。
 
 ### 1. 零配置看数据（本地模式）
 
@@ -81,23 +96,26 @@ node .opencode/skills/ddl-guard/scripts/tasks.mjs due --dry  # 只看这一轮�
 
 到点的温和提醒会开一个右下角小窗；到「追杀时刻」会开全屏页，必须点「现在就去做」并算对一道三位数才会关闭。**完成只能在面板勾选**，弹窗不代表完成。
 
-### 4. AI 解析（可选）
+### 4. AI 解析（可直接接 DeepSeek）
 
-复制群消息自动解析需要模型凭证。三种方式任选其一：
+在 `ddl-guard/.env` 里加三行，所有 AI 入口（记一条、拆解、开个头、体量判定、监督文案）都会走这里：
 
-```powershell
-$env:DDLG_LLM_KEY="你的 key"
-$env:DDLG_LLM_BASE="https://your-gateway/v1"   # 兼容 OpenAI Chat Completions 的网关
-$env:DDLG_LLM_MODEL="your-model"
+```
+DDLG_LLM_BASE=https://api.deepseek.com
+DDLG_LLM_MODEL=deepseek-chat
+DDLG_LLM_KEY=sk-你的key
 ```
 
-没有凭证时，面板「记一条」会退回本地规则解析（标题、时间仍可用），不会报错中断。
+也可以不改 `.env`，启动前用环境变量传同样三个值。没配时，面板「记一条」会退回本地规则解析（标题、时间仍可用），不会报错中断；复制通知的自动解析则需要模型或 DeepWorks 登录态。
 
-### 5. 云端模式（可选）
+### 5. 云端模式（Supabase）
 
 1. Supabase SQL Editor 执行 `ddl-guard/supabase/schema.sql`；
 2. 复制 `ddl-guard/.env.example` 为 `ddl-guard/.env`，填 `SUPABASE_URL` 与 `SUPABASE_SERVICE_ROLE_KEY`；
-3. `node .opencode/skills/ddl-guard/scripts/tasks.mjs list` 能列出任务即成功。
+3. `node .opencode/skills/ddl-guard/scripts/tasks.mjs list` 能列出任务即成功；
+4. 之后双击根目录 `start.bat`，所有新增/修改都走 Supabase，不再写本地 JSON。
+
+想临时回到本地（例如演示、测试），启动前设置 `DDLG_OFFLINE=1`，或直接双击 `tools\start-demo.bat`。
 
 > `service_role` key 只在本机脚本里用，绝不要放进任何前端页面。监督页是另一套：`ddl-guard-supervise/` 用 publishable key + 数据库函数 `supervise_view`。先生成前端配置，再按该目录的 `sql/supervise_view.sql` 建函数：
 >
@@ -115,8 +133,11 @@ $env:DDLG_LLM_MODEL="your-model"
   knowledge/                    校历、提交渠道（本校事实）
   scripts/                      tasks / plan / panel / alarm / remind / llm ...
   assets/app/                   面板与三种窗口
-ddl-guard/                      运行数据（不提交）、建表 SQL、.env.example
+ddl-guard/                      建表 SQL、.env.example、运行数据（data/ 不提交）
 ddl-guard-supervise/            监督人只读页（Cloudflare Pages + Supabase RPC，可选）
+start.bat                       配置模式启动（有 .env 就走 Supabase + 直连模型）
+tools/start-demo.bat            本地演示启动（强制本地 JSON，不碰云端）
+tools/seed-demo.mjs             写入 3 条演示任务
 docs/screenshots/               界面截图
 ```
 
@@ -134,8 +155,9 @@ node .opencode/skills/ddl-guard/scripts/tests/when.test.mjs
 
 1. **弹窗是 Windows 专属**：全屏追杀用 Edge kiosk，窗口定位用 PowerShell。命令行与网页本身跨平台。
 2. **AI 解析依赖模型凭证**；没有凭证时只走规则兜底。
-3. **前端是「v4 原型 + 适配层」**：`app.js` 保留原型结构，`api.js` 负责接后端。备忘、待确认状态、自动提醒四档等少数入口仍是前端本地状态，刷新会回退。这是下一轮重构的重点。
-4. **可选服务**：Supabase、Cloudflare Pages、邮件通知都可关闭，关掉不影响本地记任务与提醒。
+3. **前端仍是「v4 原型 + 适配层」**：`app.js` 保留原型结构，`api.js` 负责接后端。备忘、待确认、核对项已经能持久化，但落在本机 `data/*.json`，不随 Supabase 跨设备；待处理/离线队列已移除。
+4. **自动提醒档位当前固定**：3 天 / 1 天前的 16:30，临期 6 小时 / 3 小时；设置页只展示、不可改。盘点时间可以改。
+5. **可选服务**：Supabase、Cloudflare Pages、邮件通知都可关闭，关掉不影响本地记任务与提醒。
 
 ## 背景
 

@@ -12,8 +12,7 @@
 
 <header>
   <div class="brand"><i></i>DDL Guard</div>
-  <button class="live" id="liveBtn" title="点我切换：正常 / 有积压 / 离线（演示三种状态）">● <b>监听中</b></button>
-  <button class="live pend hide" id="pendBtn" type="button" title="断网兜底：复制到的原文先收在这儿（还没解析），联网后自动变成任务；有积压时才出现在顶栏">待处理 <b>0</b></button>
+  <button class="live" id="liveBtn" title="点我切换：正常 / 离线（演示两种状态）">● <b>监听中</b></button>
   <label class="search">
     <span aria-hidden="true">⌕</span>
     <input id="q" placeholder="搜索任务、来源、原文…" aria-label="搜索任务">
@@ -22,12 +21,6 @@
   <button id="dndBtn" class="dndbtn" aria-pressed="false">勿扰</button>
   <button class="pri" id="addBtn">＋ 记一条</button>
 </header>
-
-<div class="offline" id="offlineBar">
-  <b>离线</b>
-  <span>连不上任务库。新记的会先在本地排队，联网后自动补。</span>
-  <button id="offlineFix">看看怎么办</button>
-</div>
 
 <div class="shell" id="shell">
   <aside class="side">
@@ -331,21 +324,6 @@
     </div>
 
     <div class="foot"><button class="pri" id="setClose">知道了</button></div>
-  </div>
-</div>
-
-<div class="modal pending-modal" id="pendingModal" role="dialog" aria-modal="true" aria-labelledby="pendingTitle">
-  <div class="sheet pending-sheet">
-    <div class="pending-head">
-      <button class="pending-close" id="pendingClose" aria-label="关闭待处理">×</button>
-      <div class="eyebrow">本地队列 · 断网兜底</div>
-      <h3 id="pendingTitle">待处理</h3>
-      <div class="mini">断网时复制到的东西先收在这里 —— 这里只是原文，还没解析。联网后会自动提取成任务；等不及也可以现在手动补成任务 / 留着备忘。</div>
-    </div>
-    <div class="pending-list" id="pendingList"></div>
-    <div class="foot pending-foot">
-      <button class="pri" id="pendingDone">先放着</button>
-    </div>
   </div>
 </div>
 
