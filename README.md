@@ -60,6 +60,13 @@ node .opencode/skills/ddl-guard/scripts/panel.mjs
 `seed-demo.mjs` 会写入 3 条演示任务。第一条 10 分钟后截止，按追杀规则会被压到「现在 + 3 分钟」，所以打开面板后 3 分钟左右就能看到全屏追杀页，不用干等。
 Windows 也可以直接双击 `tools\start-demo.bat`（= 灌数据 + 起面板）。
 
+如果双击闪退（个别 Windows 的换行/权限问题），在仓库根目录依次运行：
+
+```powershell
+node tools\seed-demo.mjs
+node .opencode\skills\ddl-guard\scripts\panel.mjs
+```
+
 ### 1. 零配置看数据（本地模式）
 
 不创建 `.env` 时，任务会写到 `ddl-guard/data/tasks.jsonl`：
