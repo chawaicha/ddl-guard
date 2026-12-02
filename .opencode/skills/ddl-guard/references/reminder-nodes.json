@@ -1,0 +1,42 @@
+{
+  "_comment": "提醒策略（数据，不是代码）。改这里就能改节奏，不用碰 tasks.mjs。详见 reference 的 reminder-policy.md。",
+  "_nearComment": "临期档：从 DDL 往前倒排（分钟）。创建时已经过掉的档位自动跳过，只排还来得及的；这些时间都跟着 DDL 走，不受 remindHour 影响。用户可以在面板「设置 → 自动提醒」里改这几个点，改完写进 data/settings.json 的 remindOffsets，覆盖这里。",
+  "nodes": [
+    {
+      "days": 7,
+      "kind": "7d",
+      "label": "一周前"
+    },
+    {
+      "days": 3,
+      "kind": "3d",
+      "label": "三天前"
+    },
+    {
+      "days": 1,
+      "kind": "1d",
+      "label": "一天前"
+    }
+  ],
+  "nearNodes": [
+    {
+      "minutes": 60,
+      "kind": "1h",
+      "label": "1 小时后截止"
+    },
+    {
+      "minutes": 30,
+      "kind": "30m",
+      "label": "半小时后截止"
+    }
+  ],
+  "remindHour": 16,
+  "remindMinute": 30,
+  "urgentHours": 1,
+  "graceHours": 6,
+  "graceDelayMinutes": 5,
+  "maxPastHours": 12,
+  "bundleAfterHours": 6,
+  "snoozeMinutes": 15,
+  "lockBeforeMinutes": 30
+}

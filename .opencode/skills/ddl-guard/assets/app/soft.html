@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>温和提醒</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  /* 温和提醒：右下角一条通知，点开在同一窗口里变成卡片（不占满屏） */
+  html,body{height:100%;margin:0;background:transparent;overflow:hidden}
+  body{
+    box-sizing:border-box;padding:10px;
+    font:400 13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    color:var(--txt);-webkit-font-smoothing:antialiased;
+  }
+  #box{
+    height:100%;box-sizing:border-box;display:flex;flex-direction:column;
+    background:var(--card);border:1px solid var(--line2);border-radius:16px;
+    box-shadow:0 16px 40px rgba(28,32,27,.16),0 2px 6px rgba(28,32,27,.06);
+    overflow:hidden;transition:box-shadow .18s ease;
+  }
+  body[data-stage="toast"]{cursor:pointer}
+  body[data-stage="toast"] #box:hover{box-shadow:0 20px 46px rgba(28,32,27,.22)}
+  body[data-stage="toast"]{padding:0}
+  body[data-stage="toast"] #box{border-radius:14px}
+
+  /* 头部：两种形态共用 */
+  .hd{display:flex;align-items:center;gap:9px;padding:11px 13px;flex:none}
+  body[data-stage="card"] .hd{border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--brand-soft),var(--card))}
+  .ico{
+    width:26px;height:26px;flex:none;border-radius:8px;display:grid;place-items:center;font-size:14px;
+    background:var(--brand-soft);border:1px solid #CFE2DC;color:var(--brand)
+  }
+  .tt{min-width:0;flex:1}
+  .t1{font-size:13.5px;font-weight:700;line-height:1.3;letter-spacing:.01em}
+  .t2{font-size:11.5px;color:var(--faint);line-height:1.4;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .t2 b{color:var(--brand);font-weight:700}
+  .act{
+    flex:none;border:1px solid var(--line2);background:var(--card);color:var(--sub);
+    border-radius:99px;padding:4px 11px;font-size:11.5px;cursor:pointer;white-space:nowrap
+  }
+  .act:hover{border-color:var(--brand);color:var(--brand)}
+  .x{flex:none;border:0;background:none;color:var(--faint);font-size:16px;line-height:1;padding:2px 3px;cursor:pointer}
+  .x:hover{color:var(--txt)}
+
+  /* 卡片形态的内容区 */
+  .merge{
+    flex:none;margin:9px 12px 0;padding:7px 10px;border-radius:9px;font-size:11.5px;line-height:1.5;
+    background:var(--brand-soft);border:1px solid #CFE2DC;color:var(--sub)
+  }
+  .list{flex:1;min-height:0;overflow:auto;padding:6px 0}
+  .row{display:flex;gap:9px;padding:9px 13px;align-items:flex-start;cursor:pointer;border-bottom:1px solid #F2F2EE}
+  .row:last-child{border-bottom:none}
+  .row:hover{background:#FAFAF7}
+  .row.picked{background:#F1F7F4}
+  .chk{
+    width:16px;height:16px;flex:none;margin-top:2px;border:1.5px solid var(--line2);border-radius:5px;
+    background:#fff;display:grid;place-items:center;transition:.15s
+  }
+  .row.picked .chk{background:var(--brand);border-color:var(--brand)}
+  .row.picked .chk i{width:7px;height:4px;border-left:1.6px solid #fff;border-bottom:1.6px solid #fff;transform:rotate(-45deg) translateY(-1px)}
+  .nm{font-size:13px;font-weight:600;line-height:1.45;color:var(--txt)}
+  .row.picked .nm{color:var(--brand)}
+  .kv{font-size:11.5px;color:var(--faint);margin-top:2px;line-height:1.5}
+  .kv b{font-weight:600;color:var(--sub)}
+
+  /* 再说一句：什么时候提醒我 */
+  .when{flex:none;border-top:1px solid var(--line);padding:9px 12px;background:var(--card)}
+  .wrow{display:flex;gap:6px}
+  .when input[type=text]{
+    flex:1;min-width:0;border:1px solid var(--line2);background:var(--card);border-radius:9px;
+    padding:6px 9px;font-size:12px;color:var(--txt);outline:none
+  }
+  .when input[type=text]:focus{border-color:var(--brand)}
+  .when input[type=text].bad{border-color:var(--red,#B4432F)}
+  .when button{
+    border:1px solid var(--line2);background:var(--card);border-radius:9px;padding:5px 10px;
+    font-size:11.5px;color:var(--sub);cursor:pointer;white-space:nowrap
+  }
+  .when button:hover{border-color:var(--txt);color:var(--txt)}
+  .when button.main{background:var(--brand);border-color:var(--brand);color:#fff}
+  .when button.main:hover{filter:brightness(1.08)}
+  .qbtns{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+  .qbtns button{border-radius:99px;padding:3px 9px;font-size:11px}
+  .prev{margin-top:6px;font-size:11px;color:var(--faint);min-height:14px;line-height:1.45}
+  .prev.bad{color:var(--red,#B4432F)}
+
+  /* 底部 */
+  .ft{
+    flex:none;display:flex;align-items:center;gap:8px;padding:9px 12px;
+    border-top:1px solid var(--line);background:#FAFAF7;font-size:11.5px;color:var(--faint)
+  }
+  .ft span b{color:var(--brand);font-weight:700}
+  .ft .pri{
+    margin-left:auto;border:1px solid var(--brand);background:var(--brand);color:#fff;
+    border-radius:99px;padding:5px 15px;font-size:12px;cursor:pointer
+  }
+  .ft .pri:hover{filter:brightness(1.08)}
+
+  /* 折叠态：只留头部，其他一切都不要 */
+  body[data-stage="toast"] .merge,
+  body[data-stage="toast"] .list,
+  body[data-stage="toast"] .when,
+  body[data-stage="toast"] .ft{display:none}
+</style>
+</head>
+<body data-stage="toast">
+<div id="box">
+  <div class="hd">
+    <span class="ico" aria-hidden="true">🔔</span>
+    <div class="tt">
+      <div class="t1">温和提醒</div>
+      <div class="t2" id="meta"></div>
+    </div>
+    <button class="act" id="toggle" type="button">展开</button>
+    <button class="x" id="close" type="button" aria-label="关掉">×</button>
+  </div>
+  <div class="merge" id="merge" hidden></div>
+  <div class="list" id="list"></div>
+  <div class="ft">
+    <span id="picked">已勾 <b class="num">0</b> / 0 · 勾选只排先后</span>
+    <button class="pri" id="ok" type="button">知道了</button>
+  </div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const pad2 = (n) => String(n).padStart(2, "0");
+const picked = new Set();
+let state = null;
+
+/* ---------- 两种形态：右下角一条通知 ↔ 点开后的卡片（都不占满屏） ---------- */
+const W_TOAST = 400, H_TOAST = 104, W_CARD = 400, H_CARD = 600, MARGIN = 20;
+let expanded = false;
+
+function place(w, h) {
+  // 窗口尺寸由 remind.mjs 启动时定；这里在允许的情况下自己贴回右下角
+  try {
+    const x = Math.max(0, (screen.availWidth || 1440) - w - MARGIN);
+    const y = Math.max(0, (screen.availHeight || 900) - h - MARGIN);
+    window.resizeTo(w, h);
+    window.moveTo(x, y);
+  } catch {}
+}
+function applyStage() {
+  document.body.dataset.stage = expanded ? "card" : "toast";
+  $("#toggle").textContent = expanded ? "收起" : "展开";
+  // 高度按条数算：1 条就一张小卡，多了再长高（最多 H_CARD），不留大片空白
+  const n = (state && state.items ? state.items.length : 1) || 1;
+  const cardH = Math.max(230, Math.min(H_CARD, 178 + n * 84));
+  place(expanded ? W_CARD : W_TOAST, expanded ? cardH : H_TOAST);
+}
+function expand() {
+  if (expanded) return;
+  expanded = true;
+  applyStage();
+}
+$("#toggle").onclick = (e) => {
+  e.stopPropagation();
+  expanded = !expanded;
+  applyStage();
+};
+$("#box").addEventListener("click", (e) => {
+  if (expanded) return;
+  if (e.target.closest("#close")) return;
+  expand();
+});
+
+function dayText(ms) {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date();
+  const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  if (same(d, n)) return "今天 " + hm;
+  if (same(d, new Date(+n + 864e5))) return "明天 " + hm;
+  if (same(d, new Date(+n + 2 * 864e5))) return "后天 " + hm;
+  return (d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + hm;
+}
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function paint() {
+  const items = state.items || [];
+  const multi = items.length > 1;
+  const first = items[0] ? dayText(items[0].next_at) : "";
+  // 一条通知里就写清楚「几件 + 最近的节点」，别让人为了看懂而点开
+  $("#meta").innerHTML = "<b>" + items.length + " 件</b>" + (first ? " · " + esc(first) : "");
+  $("#merge").hidden = !multi;
+  if (multi) {
+    $("#merge").innerHTML = "这 " + items.length + " 条的提醒节点都落在 10 分钟内，已合并到一起弹出 · 按截止时间排先后。";
+  }
+  $("#list").innerHTML = items.map((it) => {
+    const on = picked.has(it.id);
+    return '<div class="row' + (on ? " picked" : "") + '" data-id="' + esc(it.id) + '">' +
+      '<span class="chk" role="checkbox" aria-checked="' + on + '" aria-label="勾选"><i></i></span>' +
+      '<div><div class="nm">' + esc(it.title) + "</div>" +
+      '<div class="kv">下一提醒节点：<b>' + esc(dayText(it.next_at) || "无") + "</b></div>" +
+      '<div class="kv">截止时间：<b>' + esc(dayText(it.due_at) || "没定") + "</b></div></div></div>";
+  }).join("");
+  $("#picked").innerHTML = '已勾 <b class="num">' + picked.size + "</b> / " + items.length + " · 勾选只排先后";
+}
+
+function act(body) {
+  return fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json())
+    .catch(() => ({ ok: false, message: "请求失败" }));
+}
+
+/* ---------- 提醒时间：一句话，后端解析（全站同一份） ---------- */
+const dueMs = () => (state && state.dueAt ? Date.parse(state.dueAt) : 0) || 0;
+let lastAt = 0, seq = 0;
+
+function showPrev(txt, bad) {
+  const p = $("#prev");
+  p.textContent = txt || "";
+  p.classList.toggle("bad", !!bad);
+}
+
+async function preview() {
+  const raw = $("#whenIn").value.trim();
+  const mine = ++seq;
+  lastAt = 0;
+  $("#whenIn").classList.remove("bad");
+  if (!raw) { showPrev("说个时间，比如「今晚八点」「明早七点」「提前两小时」"); return; }
+  try {
+    const q = new URLSearchParams({ raw, mode: "remind", anchor_ms: String(dueMs()) });
+    const r = await (await fetch("/api/when?" + q)).json();
+    if (mine !== seq) return;
+    if (!r.ok) {
+      $("#whenIn").classList.add("bad");
+      showPrev(r.message || "没听懂 · 试试「明晚八点」「提前两小时」", true);
+      return;
+    }
+    if (r.past) { $("#whenIn").classList.add("bad"); showPrev("这个时间已经过去了：" + r.text, true); return; }
+    const due = dueMs();
+    if (due && r.ms > due) { $("#whenIn").classList.add("bad"); showPrev("比截止还晚：" + r.text, true); return; }
+    lastAt = r.ms;
+    showPrev("落成 " + r.text + (r.byModel ? " · 这次是模型读的" : ""));
+  } catch {
+    if (mine === seq) showPrev("解析服务没起来，稍后再试", true);
+  }
+}
+
+async function snooze(at, mode) {
+  const r = await act({ type: "snooze", mode, at: at.toISOString() });
+  if (!r.ok) { showPrev(r.message || "没设上，再试一次", true); return; }
+  window.close();
+}
+
+async function submit(mode) {
+  if (mode === "preset") return snooze(new Date(Date.now() + 15 * 60e3), "preset");
+  if (!lastAt) {
+    await preview();
+    if (!lastAt) return;
+  }
+  await snooze(new Date(lastAt), "manual");
+}
+
+
+$("#list").addEventListener("click", (e) => {
+  const row = e.target.closest(".row");
+  if (!row) return;
+  e.stopPropagation();
+  const id = row.dataset.id;
+  if (picked.has(id)) picked.delete(id); else picked.add(id);
+  paint();
+});
+$("#ok").onclick = async (e) => {
+  e.stopPropagation();
+  const r = await act({ type: "ack" });
+  if (!r.ok) { alert(r.message || "没关上，再点一次"); return; }
+  window.close();
+};
+$("#close").onclick = (e) => { e.stopPropagation(); window.close(); };
+
+(async () => {
+  state = await (await fetch("/state")).json();
+  paint();
+  if (state.items && state.items.length) {
+    document.title = "温和提醒 · " + state.items.length + " 件";
+  }
+  applyStage();
+})();
+</script>
+</body>
+</html>

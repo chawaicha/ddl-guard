@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>追杀时刻</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  html,body{width:100%;height:100%;overflow:hidden;background:#FAF6EE}
+  .roach-modal{position:fixed;inset:0;display:block;background:#FAF6EE}
+  .roach-sheet{height:100vh;width:100vw}
+  .qbox{position:relative;z-index:2;margin-top:14px;background:#fff;border:1px solid var(--line2);border-radius:12px;padding:12px 14px;display:none}
+  .qbox.on{display:block}
+  .qtext{font-size:19px;font-weight:600;letter-spacing:.06em}
+  .qrow{display:flex;gap:8px;margin-top:10px}
+  .qrow input{flex:1;border:1px solid var(--line2);border-radius:9px;padding:8px 10px;font:inherit;outline:none}
+  .qrow input:focus{border-color:var(--brand)}
+  .qerr{color:var(--red);font-size:12px;margin-top:6px;min-height:16px}
+</style>
+</head>
+<body>
+<div class="roach-modal" id="roachModal" role="alertdialog" aria-modal="true" aria-labelledby="roachTitle">
+  <div class="roach-sheet" id="roachSheet" tabindex="-1">
+    <div class="roach-swarm" id="roachSwarm" aria-hidden="true"></div>
+    <div class="roach-top">
+      <span class="roach-bug" aria-hidden="true">🪳</span>
+      <span class="roach-eye">追杀时刻 · <b id="roachAt">到点</b></span>
+      <span class="roach-count" id="roachCount"></span>
+    </div>
+    <div class="roach-body">
+      <div class="roach-in">
+        <h3 id="roachTitle"></h3>
+        <div class="roach-sub" id="roachSub"></div>
+        <div class="roach-rule" id="roachRule"></div>
+        <div class="roach-clock"><b class="num" id="roachClock">0</b><span id="roachClockUnit">分钟后截止</span></div>
+        <div class="roach-due" id="roachDue"></div>
+        <div class="qbox" id="qbox">
+          <div class="qtext num" id="qtext"></div>
+          <div class="qrow"><input id="ans" inputmode="numeric" autocomplete="off" placeholder="答案"><button class="pri" id="qgo">交</button></div>
+          <div class="qerr" id="qerr"></div>
+        </div>
+        <div class="roach-acts"><button class="pri" id="roachDone">现在就去做</button></div>
+        <div class="roach-hint">只有这一条路 —— 它拦到你动手为止。</div>
+      </div>
+    </div>
+    <div class="roach-foot"><span id="roachFootNote">🪳 这个窗口点不掉，去做它才撤。</span></div>
+  </div>
+</div>
+<script src="/swarm.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pad2 = (n) => String(n).padStart(2, "0");
+let st = null, q = null;
+
+function atText(ms) {
+  if (!ms) return "到点";
+  const d = new Date(ms);
+  return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+}
+function render() {
+  document.title = "追杀时刻 · " + (st.title || "");
+  $("#roachAt").textContent = atText(st.dueAt ? Date.parse(st.dueAt) : null);
+  $("#roachCount").textContent = st.items && st.items.length > 1 ? st.items.length + " 件一起" : "";
+  $("#roachTitle").textContent = st.title || "";
+  $("#roachSub").textContent = st.parentTitle ? "大任务：" + st.parentTitle : "";
+  $("#roachRule").innerHTML = "你给自己定的：<b>截止前 " + (st.lockBeforeMinutes || 60) + " 分钟</b>还没打勾，就得被它拦一次。";
+  const left = Math.max(0, Math.round(st.minutesLeft || 0));
+  $("#roachClock").textContent = left;
+  $("#roachClockUnit").textContent = left >= 60 ? "小时" + (left % 60 ? " " + (left % 60) + " 分" : "") : "分钟后截止";
+  if (left >= 60) $("#roachClock").textContent = Math.floor(left / 60);
+  $("#roachDue").textContent = (st.dueAt ? "截止 " + atText(Date.parse(st.dueAt)) : "没写截止") + (st.locked ? " · " + (st.lockReason === "deadline" ? "已经到点" : "已经拦住了") : "");
+  $("#roachFootNote").textContent = "🪳 它已经等你 1 分钟了 —— 这个窗口点不掉，去做它才撤。";
+}
+async function openQ() {
+  $("#qbox").classList.add("on");
+  const r = await fetch("/challenge?for=ack").then((x) => x.json()).catch(() => ({ ok: false }));
+  if (!r.ok) { $("#qerr").textContent = r.message || "题目没出出来，再点一次。"; return; }
+  q = r;
+  $("#qtext").textContent = r.text;
+  $("#ans").value = "";
+  $("#ans").focus();
+  $("#qerr").textContent = "";
+}
+async function submit() {
+  if (!q) return;
+  const answer = Number($("#ans").value.trim());
+  if (!Number.isFinite(answer)) { $("#qerr").textContent = "填个数字"; return; }
+  const r = await fetch("/action", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "ack", challengeId: q.id, answer }),
+  }).then((x) => x.json()).catch(() => ({ ok: false, message: "请求失败" }));
+  if (r.ok) { window.close(); return; }
+  $("#qerr").textContent = r.message || "不对，换一道";
+  q = null;
+  openQ();
+}
+$("#roachDone").onclick = openQ;
+$("#qgo").onclick = submit;
+$("#ans").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+
+(async () => {
+  st = await (await fetch("/state")).json();
+  render();
+  buildSwarm();
+})();
+</script>
+</body>
+</html>

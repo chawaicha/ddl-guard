@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>DDL Guard</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+</head>
+<body>
+
+<header>
+  <div class="brand"><i></i>DDL Guard</div>
+  <button class="live" id="liveBtn" title="点我切换：正常 / 有积压 / 离线（演示三种状态）">● <b>监听中</b></button>
+  <button class="live pend hide" id="pendBtn" type="button" title="断网兜底：复制到的原文先收在这儿（还没解析），联网后自动变成任务；有积压时才出现在顶栏">待处理 <b>0</b></button>
+  <label class="search">
+    <span aria-hidden="true">⌕</span>
+    <input id="q" placeholder="搜索任务、来源、原文…" aria-label="搜索任务">
+    <kbd>Ctrl K</kbd>
+  </label>
+  <button id="dndBtn" class="dndbtn" aria-pressed="false">勿扰</button>
+  <button class="pri" id="addBtn">＋ 记一条</button>
+</header>
+
+<div class="offline" id="offlineBar">
+  <b>离线</b>
+  <span>连不上任务库。新记的会先在本地排队，联网后自动补。</span>
+  <button id="offlineFix">看看怎么办</button>
+</div>
+
+<div class="shell" id="shell">
+  <aside class="side">
+    <div class="side-t">视图</div>
+    <nav id="nav">
+      <button class="nav on hot" data-v="today">今天<b id="nToday">3</b></button>
+      <button class="nav" data-v="timeline">任务<b id="nAll">12</b></button>
+      <button class="nav" data-v="habit">习惯<b>4</b></button>
+      <button class="nav" data-v="confirm">待确认<b id="nConf">2</b></button>
+      <button class="nav" data-v="keep">备忘<b id="nKeep">5</b></button>
+      <button class="nav" data-v="done">已完成</button>
+      <button class="nav" data-v="trash">回收站<b id="nTrash">2</b></button>
+    </nav>
+    <div class="side-foot">
+      <button class="nav" id="setBtn">⚙ 设置</button>
+    </div>
+  </aside>
+
+  <main id="main"></main>
+
+  <aside class="rail" id="rail">
+    <div class="pane" data-tone="brand">
+      <h3>进度</h3>
+      <div class="prog-hero"><b class="num" id="kvDone">2</b><span id="kvTotal">/ 7 件</span><em id="kvPct">29%</em></div>
+      <div class="prog" id="progBar"><i class="p-done"></i></div>
+      <div class="ptog" id="progToggle"></div>
+      <div class="pnext" id="progNext"></div>
+    </div>
+    <div class="pane" data-tone="violet">
+      <h3>监督</h3>
+      <div id="supList"></div>
+    </div>
+  </aside>
+</div>
+
+<div class="mask" id="mask"></div>
+<aside class="drawer" id="drawer"></aside>
+
+<div class="modal" id="addModal">
+  <div class="sheet">
+    <h3>记一条</h3>
+    <div class="say-wrap">
+      <input class="field say" id="addSay" placeholder="日期时间直接说：周五下午交实验报告" aria-label="一句话记一条" autocomplete="off">
+      <kbd class="say-kbd">Enter</kbd>
+    </div>
+    <div class="say-parsed" id="addParsed"></div>
+    <button class="dmore" type="button" id="addMoreBtn" aria-expanded="false">再补充 ›</button>
+    <div class="add-more hide" id="addMore">
+      <label class="flabel" for="addNote">详细说明 <b>（可不填）</b></label>
+      <input class="field" id="addNote" placeholder="交到实验楼 B302">
+      <label class="flabel gap">截止 <b>（上面那句没写时间，才在这里补）</b></label>
+      <div class="when">
+        <input class="field when-in" id="addDue" type="text" placeholder="说一句：明天下午 / 周五 17:30" autocomplete="off" data-when data-when-mode="due" data-when-act="add">
+        <button class="when-go" type="button" data-when-go>定</button>
+        <div class="when-out" data-when-out></div>
+      </div>
+      <div class="crash-slot" data-crash-for="add"></div>
+      <div class="flabel gap">追杀时刻 <b>（到点还没打勾，就全屏拦你一次）</b></div>
+      <div class="chase-box">
+        <div class="chips" id="addChaseChips">
+          <button type="button" class="on" data-c="def">跟默认 · 前 60 分</button>
+          <button type="button" data-c="h3">前 3 小时</button>
+          <button type="button" data-c="d1">前 1 天</button>
+          <button type="button" data-c="at">自定义</button>
+        </div>
+        <div id="addChaseBox" class="hide">
+        <div class="when">
+          <input class="field when-in" id="addChaseAt" type="text" placeholder="说一句：今天晚上十点" autocomplete="off" data-when data-when-mode="due" data-when-act="addchase">
+          <button class="when-go" type="button" data-when-go>定</button>
+          <div class="when-out" data-when-out></div>
+        </div>
+      </div>
+        <div class="chase-when" id="addChaseWhen"></div>
+      </div>
+      <div class="flabel gap">核对项 <b>（可不填，说一句就行）</b></div>
+      <div class="when">
+        <input class="field when-in" id="addChkSay" type="text" placeholder="说一句：要盖章、只交电子版" autocomplete="off">
+        <button class="when-go" type="button" data-chk-go>加</button>
+        <div class="when-out" data-chk-out></div>
+      </div>
+    </div>
+    <div class="foot"><button id="addCancel">取消</button><button class="pri" id="addOk">记下</button></div>
+  </div>
+</div>
+
+<div class="modal" id="habitAddModal">
+  <div class="sheet">
+    <h3>记一条习惯</h3>
+    <div class="say-wrap">
+      <input class="field say" id="habitAddSay" placeholder="说一句：每天早上七点跑步 / 每周五交实验报告" aria-label="一句话记一条习惯" autocomplete="off">
+      <kbd class="say-kbd">Enter</kbd>
+    </div>
+    <div class="say-parsed" id="habitAddParsed"></div>
+    <div class="foot"><button id="habitAddCancel">取消</button><button class="pri" id="habitAddOk">记下</button></div>
+  </div>
+</div>
+
+<div class="modal" id="chkAskModal">
+  <div class="sheet">
+    <h3>这些都对了吗？</h3>
+    <div class="chk-list" id="chkAskList"></div>
+    <div class="foot"><button id="chkAskCancel">取消</button><button class="pri" id="chkAskOk">确认</button></div>
+  </div>
+</div>
+
+<div class="modal" id="askModal">
+  <div class="sheet">
+    <h3 id="askTitle">是否设为「待确认」？</h3>
+    <div class="mini" id="askBody"></div>
+    <div class="foot"><button id="askNo">否</button><button class="pri" id="askYes">是</button></div>
+  </div>
+</div>
+
+<div class="modal" id="keepAddModal">
+  <div class="sheet">
+    <h3>记一条备忘</h3>
+    <label class="flabel" for="keepAddText">要留底的内容</label>
+    <textarea class="field" id="keepAddText" rows="3" placeholder="把要留底的通知粘进来：图书馆 11/25 起 22:00 闭馆"></textarea>
+    <div class="say-parsed" id="keepAddParsed"></div>
+    <div class="foot"><button id="keepAddCancel">取消</button><button class="pri" id="keepAddOk">记下</button></div>
+  </div>
+</div>
+
+<div class="modal" id="confAddModal">
+  <div class="sheet">
+    <h3>记一笔待确认</h3>
+    <div class="say-wrap">
+      <input class="field say" id="cfAddSay" placeholder="说一句：交了物理实验报告，交给李老师，纸质" aria-label="一句话记一笔待确认" autocomplete="off">
+      <kbd class="say-kbd">Enter</kbd>
+    </div>
+    <div class="say-parsed" id="cfAddParsed"></div>
+    <div id="cfAddShot" style="margin-top:10px"></div>
+    <input class="hide" type="file" accept="image/*" id="cfAddFile" aria-label="选一张提交截图">
+    <div class="foot"><button id="cfAddCancel">取消</button><button class="pri" id="cfAddOk">记下</button></div>
+  </div>
+</div>
+
+<div class="modal" id="setModal">
+  <div class="sheet set-sheet">
+    <h3>设置</h3>
+    <div class="tabs">
+      <button class="on" data-s="cap">剪贴板</button>
+      <button data-s="rem">提醒</button>
+      <button data-s="dnd">勿扰</button>
+      <button data-s="misc">其他</button>
+    </div>
+
+    <!-- 捕获 -->
+    <div id="set-cap">
+
+      <div class="d-sec" data-tone="brand">
+        <div class="sec-h">
+          <span class="ico">📥</span><h4>剪贴板</h4>
+          <span class="smeta" id="capMeta">监听中</span>
+        </div>
+        <div class="sec-b">
+          <div class="set-row">
+            <span>开关</span>
+            <button id="capToggle">暂停监听</button>
+          </div>
+          <div class="kv"><span>现在在听剪贴板</span><b class="ok" id="capState">监听中</b></div>
+          <div class="kv"><span>待解析</span><span id="capQueued">0 条</span></div>
+          <div class="kv"><span>巡检间隔</span><span id="capInterval">30 分钟</span></div>
+          <div class="kv"><span>任务存在哪</span><span>本机一份 + 云端一份</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 提醒 -->
+    <div id="set-rem" class="hide">
+
+      <div class="d-sec" id="autoSec">
+        <div class="sec-h">
+          <span class="ico">⏱</span><h4>提醒</h4>
+          <span class="smeta" id="autoMeta">开着 · 4 档</span>
+        </div>
+        <div class="sec-b">
+          <div class="set-row">
+            <span>开关</span>
+            <button id="autoToggle">一键关闭</button>
+          </div>
+          <div class="flabel">从截止时间往前推，这几档会自动响</div>
+          <div class="chips" id="autoChips"></div>
+
+          <div id="autoCustom" class="hide">
+            <div class="tier-head"><span>档</span><span class="span2">提前多久</span><span>几点响</span></div>
+            <div id="autoTiers"></div>
+            <div class="chips" style="margin-top:9px"><button id="autoReset">恢复默认四档</button></div>
+          </div>
+
+        </div>
+      </div>
+
+      <div class="d-sec" id="chaseSec" data-tone="red">
+        <div class="sec-h">
+          <span class="ico">🚨</span><h4>追杀时刻</h4>
+          <span class="smeta" id="chaseMeta">开着 · 截止前 60 分</span>
+        </div>
+        <div class="sec-b">
+          <div class="set-row">
+            <span>开关</span>
+            <button id="chaseToggle">一键关闭</button>
+          </div>
+          <div class="flabel">默认在截止前多久弹追杀时刻</div>
+          <div class="chips" id="chaseChips">
+            <button type="button" data-min="30">前 30 分</button>
+            <button type="button" data-min="60" class="sel">前 60 分</button>
+            <button type="button" data-min="120">前 2 小时</button>
+            <button type="button" data-min="180">前 3 小时</button>
+            <button type="button" data-min="1440">前 1 天</button>
+            <button type="button" data-min="custom">自定义</button>
+          </div>
+          <div id="chaseCustom" class="hide">
+            <div class="tier-row" style="grid-template-columns:1fr 86px">
+              <input type="number" id="chaseMinInput" min="5" max="4320" step="5" value="60" aria-label="提前多少分钟追杀">
+              <span class="unit" style="font-size:11.5px;color:var(--faint)">分钟</span>
+            </div>
+          </div>
+          <div class="chips" style="margin-top:9px"><button type="button" id="roachPreview">看看弹出来长什么样 →</button></div>
+        </div>
+      </div>
+
+      <div class="d-sec" data-tone="amber">
+        <div class="sec-h">
+          <span class="ico">☾</span><h4>盘点</h4>
+          <span class="smeta" id="dgSetMeta">每天一次</span>
+        </div>
+        <div class="sec-b">
+          <div class="dgset-now">
+            <b id="dgSetBig" class="num">22:00</b>
+            <span id="dgSetWhen">今晚</span>
+          </div>
+          <div class="flabel">每天几点念（点一下就能换）</div>
+          <div class="chips" id="dgSetChips">
+            <button data-at="21:00">21:00</button>
+            <button data-at="22:00" class="sel">22:00</button>
+            <button data-at="23:00">23:00</button>
+            <button data-at="custom">自定义</button>
+          </div>
+          <div id="dgSetCustom" class="hide">
+            <label class="flabel" for="dgAtInput">自定义时间</label>
+            <input class="field" id="dgAtInput" type="text" value="22:00" placeholder="说一句：晚上十点 / 22:00" autocomplete="off">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 勿扰 -->
+    <div id="set-dnd" class="hide">
+
+      <div class="d-sec" data-tone="violet">
+        <div class="sec-h">
+          <span class="ico">🔕</span><h4>勿扰</h4>
+          <span class="smeta" id="dndSetMeta">关着</span>
+        </div>
+        <div class="sec-b">
+          <div class="set-row">
+            <span>开关</span>
+            <button id="dndSetBtn">打开勿扰</button>
+          </div>
+          <div class="flabel">一次关多久（到点自动恢复）</div>
+          <div class="chips" id="dndSetChips">
+            <button data-for="1">1 小时</button>
+            <button data-for="2">2 小时</button>
+            <button data-for="3" class="sel">3 小时</button>
+            <button data-for="4">4 小时</button>
+            <button data-for="8">8 小时</button>
+            <button data-for="custom">自定义</button>
+          </div>
+          <div id="dndSetCustom" class="hide">
+            <label class="flabel" for="dndHours">自定义小时数</label>
+            <input class="field" id="dndHours" type="number" min="1" max="24" step="1" value="3">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 其他 -->
+    <div id="set-misc" class="hide">
+
+      <div class="d-sec" data-tone="brand">
+        <div class="sec-h">
+          <span class="ico">💾</span><h4>离线</h4>
+          <span class="smeta">只看 · 已开启</span>
+        </div>
+        <div class="sec-b">
+          <div class="kv"><span>本机留一份（断网也能记）</span><b class="ok">已开启</b></div>
+          <div class="kv"><span>还没传到云上</span><span class="num">0 条</span></div>
+        </div>
+      </div>
+
+      <div class="d-sec danger">
+        <div class="sec-h">
+          <span class="ico">🗑</span><h4>清除</h4>
+          <span class="smeta bad">删了找不回来</span>
+        </div>
+        <div class="sec-b">
+          <button id="purgeArm" style="border-color:#E7C4BA;color:var(--red)">清除全部逾期（2 件）</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="foot"><button class="pri" id="setClose">知道了</button></div>
+  </div>
+</div>
+
+<div class="modal pending-modal" id="pendingModal" role="dialog" aria-modal="true" aria-labelledby="pendingTitle">
+  <div class="sheet pending-sheet">
+    <div class="pending-head">
+      <button class="pending-close" id="pendingClose" aria-label="关闭待处理">×</button>
+      <div class="eyebrow">本地队列 · 断网兜底</div>
+      <h3 id="pendingTitle">待处理</h3>
+      <div class="mini">断网时复制到的东西先收在这里 —— 这里只是原文，还没解析。联网后会自动提取成任务；等不及也可以现在手动补成任务 / 留着备忘。</div>
+    </div>
+    <div class="pending-list" id="pendingList"></div>
+    <div class="foot pending-foot">
+      <button class="pri" id="pendingDone">先放着</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal digest-modal" id="digestModal" role="dialog" aria-modal="true" aria-labelledby="digestTitle">
+  <div class="sheet digest-sheet">
+    <div class="digest-head">
+      <button class="digest-close" id="digestClose" aria-label="关闭盘点">×</button>
+      <div class="eyebrow" id="digestEyebrow">每日盘点 · 22:00</div>
+      <h3 id="digestTitle">11 月 20 日，还欠 4 件</h3>
+      <div class="mini" id="digestMeta"></div>
+    </div>
+    <div class="digest-body" id="digestBody"></div>
+    <div class="foot digest-foot">
+      <button class="pri" id="digestDone">知道了</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal roach-modal" id="roachModal" role="alertdialog" aria-modal="true" aria-labelledby="roachTitle">
+  <div class="roach-sheet" id="roachSheet" tabindex="-1">
+    <div class="roach-swarm" id="roachSwarm" aria-hidden="true"></div>
+    <div class="roach-top">
+      <span class="roach-bug" aria-hidden="true">🪳</span>
+      <span class="roach-eye">追杀时刻 · <b id="roachAt">22:59</b> 到点</span>
+      <span class="roach-count" id="roachCount">今天第 2 次</span>
+    </div>
+    <div class="roach-body">
+      <div class="roach-in">
+      <h3 id="roachTitle">数据结构大作业</h3>
+      <div class="roach-sub" id="roachSub">需求分析 + 概要设计文档 · 微信 · 今天 08:40</div>
+      <div class="roach-rule" id="roachRule">你给自己定的：<b>截止前 60 分钟</b>还没打勾，就得被它拦一次。</div>
+      <div class="roach-clock"><b class="num" id="roachClock">60</b><span id="roachClockUnit">分钟后截止</span></div>
+      <div class="roach-due" id="roachDue">今天 23:59 截止 · 提交口还开着</div>
+      <div class="roach-acts">
+        <button class="pri" id="roachDone">现在就去做</button>
+      </div>
+      <div class="roach-hint">只有这一条路 —— 它拦到你动手为止。</div>
+      </div>
+    </div>
+    <div class="roach-foot">
+      <span id="roachFootNote">🪳 它已经等你 1 分钟了 —— 这个窗口点不掉，去做它才撤。</span>
+      <button type="button" id="roachSetLink">改追杀时刻</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal original-modal" id="originalModal" role="dialog" aria-modal="true" aria-labelledby="originalTitle">
+  <div class="sheet original-sheet">
+    <div class="original-head">
+      <button class="original-close" id="originalClose" aria-label="关闭原文">×</button>
+      <div class="eyebrow">复制原文</div>
+      <h3 id="originalTitle">原文</h3>
+      <div class="mini" id="originalMeta"></div>
+    </div>
+    <div class="original-body">
+      <div class="original-task">提取出的任务：<b id="originalTask"></b></div>
+      <pre class="original-text" id="originalText" tabindex="0"></pre>
+      <div class="original-note" id="originalNote">这是你复制时保存的内容，保留原始换行，未经过 AI 改写。任务标题、截止时间和详细说明都是后来从里面提取的。</div>
+    </div>
+    <div class="foot original-foot">
+      <button id="copyOriginal">复制原文</button>
+      <button class="pri" id="originalBack">返回任务</button>
+    </div>
+  </div>
+</div>
+
+<div class="deliver" id="deliverBar" role="status" aria-live="polite"></div>
+
+<div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo">撤销</button></div>
+<div class="undobar" id="undoBar" role="status"><span id="undoMsg"></span><button id="undoGo">撤销</button></div>
+<div class="softrem" id="softrem" role="status" aria-live="polite"></div>
+<div class="sr-triggers">
+  <button class="sr-trigger" id="digestTrigger" type="button" data-open-digest>预览盘点</button>
+  <button class="sr-trigger" id="srTrigger" type="button">预览温和提醒</button>
+</div>
+<div id="bootLoading" role="status" aria-live="polite">正在读任务…</div>
+<script src="/api.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

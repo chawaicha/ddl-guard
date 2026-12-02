@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>每日盘点</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  html,body{height:100%;overflow:hidden;background:transparent}
+  #box{height:100%;background:var(--card);border:1px solid var(--line2);border-radius:14px;box-shadow:0 18px 40px rgba(28,32,27,.2);display:flex;flex-direction:column;overflow:hidden}
+  .hd{display:flex;align-items:baseline;gap:8px;padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+  .hd h4{font-size:14px;font-weight:600}
+  .hd .date{font-size:11.5px;color:var(--faint)}
+  .hd .x{margin-left:auto;border:none;background:none;color:var(--faint);font-size:16px;padding:0}
+  .body{flex:1;overflow:auto;padding:4px 0 8px}
+  .row{display:flex;gap:9px;padding:9px 16px;border-bottom:1px solid #F0F0EC;align-items:flex-start}
+  .row:last-child{border-bottom:none}
+  .nm{font-size:13px;font-weight:500;line-height:1.45}
+  .tag{display:inline-block;margin-left:6px;font-size:10.5px;color:var(--red);background:var(--red-soft);border:1px solid #E7C4BA;border-radius:99px;padding:0 6px;vertical-align:1px}
+  .kv{font-size:11.5px;color:var(--sub);margin-top:2px}
+  .kv b{font-weight:500;color:var(--txt)}
+  .done{color:var(--faint);text-decoration:line-through}
+  .ft{display:flex;align-items:center;padding:10px 16px;border-top:1px solid var(--line);font-size:11.5px;color:var(--faint)}
+  .ft .pri{margin-left:auto}
+</style>
+</head>
+<body>
+<div id="box">
+  <div class="hd"><h4>每日盘点</h4><span class="date" id="date"></span><button class="x" id="close" aria-label="关掉">×</button></div>
+  <div class="body" id="list"></div>
+  <div class="ft"><span id="sum"></span><button class="pri" id="ok">知道了</button></div>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const pad2 = (n) => String(n).padStart(2, "0");
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const dayText = (ms) => {
+  if (!ms) return "";
+  const d = new Date(ms), n = new Date();
+  const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  if (same(d, n)) return "今天 " + hm;
+  if (same(d, new Date(+n + 864e5))) return "明天 " + hm;
+  return (d.getMonth() + 1) + "/" + pad2(d.getDate()) + " " + hm;
+};
+let state = null;
+function paint() {
+  const items = state.items || [];
+  $("#date").textContent = state.date ? state.date + " 新增" : "";
+  $("#list").innerHTML = items.length
+    ? items.map((it) => '<div class="row"><div><div class="nm' + (it.done ? " done" : "") + '">' + esc(it.title) +
+        (it.complex ? '<span class="tag">复杂</span>' : "") + "</div>" +
+        '<div class="kv">' + (it.done ? "已经做完了" : "还没做") +
+        (it.due_at ? " · 截止 <b>" + esc(dayText(it.due_at)) + "</b>" : " · <b>没写截止</b>") +
+        (it.nodes && it.nodes.length ? " · 下一次 <b>" + esc(dayText(Date.parse(it.nodes[0].at))) + "</b>" : "") +
+        "</div></div>").join("")
+    : '<div class="row"><div class="kv">这一天没有新进来的。</div></div>';
+  $("#sum").textContent = "共 " + items.length + " 件 · 做完 " + items.filter((x) => x.done).length;
+}
+function act(body) {
+  return fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then((r) => r.json()).catch(() => ({ ok: false }));
+}
+$("#ok").onclick = async () => { const r = await act({ type: "ack" }); if (r.ok) window.close(); };
+$("#close").onclick = () => window.close();
+(async () => { state = await (await fetch("/state")).json(); paint(); })();
+</script>
+</body>
+</html>
