@@ -1,4 +1,5 @@
 @echo off
+rem keep CRLF (Windows) - do not convert to LF
 chcp 65001 >nul
 title DDL Guard - Demo
 cd /d "%~dp0.."
