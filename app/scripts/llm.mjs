@@ -2,13 +2,11 @@
 /**
  * 统一模型出口（唯一允许调模型的地方）
  *
- * 两种接法，优先级从高到低：
- *   1. 环境变量 / ddl-guard/.env 里的 DDLG_LLM_*（可直接接 DeepSeek 等 OpenAI 兼容接口）
- *   2. DeepWorks 自带网关：凭证读运行时写下的 dth-auth.json
+ * 只走一个出口：环境变量 / ddl-guard/.env 里的 DDLG_LLM_*。
+ * 默认接 DeepSeek（https://api.deepseek.com，deepseek-chat），
+ * 任何兼容 OpenAI Chat Completions 的网关也可以。
  *
- * 这样做的原因：
- *   - 不往仓库里塞任何密钥
- *   - 平台模式和直连模式共用同一个出口，业务代码不用改
+ * 没有 key 就抛错，调用方退回规则解析；不会去读任何平台的登录态。
  *
  * 用法：
  *   import { chat } from "./llm.mjs";
@@ -21,9 +19,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const ENV_FILE = join(WORKSPACE, "ddl-guard", ".env");
 
 /** 只补 DDLG_*，且不覆盖已经存在的环境变量：这样 .env 和命令行两种方式都能用 */
@@ -45,28 +44,9 @@ function loadEnvFile() {
 }
 loadEnvFile();
 
-const GATEWAY = process.env.DDLG_LLM_BASE || "https://tokenhub.deepexios.cn/gateway/api/v1";
-const MODEL = process.env.DDLG_LLM_MODEL || "DeepSeek-V4.1-Flash";
+const GATEWAY = process.env.DDLG_LLM_BASE || "https://api.deepseek.com";
+const MODEL = process.env.DDLG_LLM_MODEL || "deepseek-chat";
 const TIMEOUT_MS = Number(process.env.DDLG_LLM_TIMEOUT_MS || 90000);
-
-function authFileCandidates() {
-  const list = [];
-  if (process.env.DDLG_AUTH_FILE) list.push(process.env.DDLG_AUTH_FILE);
-  if (process.env.APPDATA) {
-    list.push(
-      join(
-        process.env.APPDATA,
-        "com.deepexi.deepworks",
-        "deepworks-engine-data",
-        "config",
-        "opencode",
-        "deepworks-runtime",
-        "dth-auth.json"
-      )
-    );
-  }
-  return list;
-}
 
 let _key = null;
 export function loadKey() {
@@ -75,20 +55,9 @@ export function loadKey() {
     _key = process.env.DDLG_LLM_KEY.trim();
     return _key;
   }
-  for (const p of authFileCandidates()) {
-    if (!existsSync(p)) continue;
-    try {
-      const j = JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
-      const k = j?.dth?.key || j?.deepworks?.key || j?.key;
-      if (k && String(k).trim()) {
-        _key = String(k).trim();
-        return _key;
-      }
-    } catch {
-      /* 读不到就试下一个 */
-    }
-  }
-  throw new Error("找不到 DeepWorks 模型凭证：请先在 DeepWorks 里登录，或设置 DDLG_LLM_KEY");
+  throw new Error(
+    "找不到模型 key：请在 ddl-guard/.env 里设置 DDLG_LLM_KEY（DeepSeek 的 sk-...），或用环境变量传入"
+  );
 }
 
 /**

@@ -1,9 +1,9 @@
 {
-  "name": "ddl-guard-skill",
+  "name": "ddl-guard-app",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DDL Guard 技能本体（脚本 + 资产 + 策略）。测试见 scripts/tests/。",
+  "description": "DDL Guard 应用本体（脚本 + 资产 + 策略）。测试见 scripts/tests/。",
   "scripts": {
     "test": "node --test \"scripts/**/*.test.mjs\""
   },

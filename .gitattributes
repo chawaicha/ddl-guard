@@ -1,0 +1,4 @@
+# Windows 批处理必须用 CRLF；不要让 git 把它归一化成 LF，
+# 否则别人 clone / 下载 zip 后双击会一闪而过。
+*.bat -text
+*.cmd -text

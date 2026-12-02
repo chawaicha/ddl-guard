@@ -2,7 +2,7 @@
 /**
  * 解析引擎：把一段通知读成结构化任务
  *
- * 模型调用统一走 scripts/llm.mjs（也就是 DeepWorks 自带的模型网关），
+ * 模型调用统一走 scripts/llm.mjs（默认直连 DeepSeek），
  * 不再直连 api.deepseek.com —— 这里不持有任何厂商密钥。
  *
  * 它只负责「读文字 → 出 JSON」，不写库。写库交给 tasks.mjs，职责分开。
@@ -20,10 +20,11 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 import { chat } from "./llm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 
 function argOf(name) {
   const i = process.argv.indexOf(name);
@@ -77,15 +78,15 @@ function loadRules() {
   return raw.replace(/\{\{NOW\}\}/g, nowInBeijing());
 }
 
-// 知识库：校历、提交渠道这些「本校事实」住在本技能目录的 knowledge/，
+// 本地事实文件：校历、提交渠道这些「本校事实」住在 app/context/，
 // 脚本只负责塞进 prompt，不解读、不硬编码任何日期。
-const KNOWLEDGE_DIR = join(HERE, "..", "knowledge");
+const CONTEXT_DIR = join(HERE, "..", "context");
 
-function loadKnowledge() {
+function loadContext() {
   const files = ["校历.md", "提交渠道.md"];
   const parts = [];
   for (const f of files) {
-    const fp = join(KNOWLEDGE_DIR, f);
+    const fp = join(CONTEXT_DIR, f);
     if (!existsSync(fp)) continue;
     const raw = readFileSync(fp, "utf8").replace(/^\uFEFF/, "").trim();
     if (raw) parts.push(raw);
@@ -94,7 +95,7 @@ function loadKnowledge() {
   return "\n\n---\n\n# 参考知识（本校事实，日期换算以此为准）\n\n" + parts.join("\n\n---\n\n");
 }
 
-const SYSTEM_PROMPT = loadRules() + loadKnowledge();
+const SYSTEM_PROMPT = loadRules() + loadContext();
 
 async function callModel(text, attempt = 1) {
   const r = await chat(

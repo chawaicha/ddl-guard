@@ -18,9 +18,10 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const DATA = join(WORKSPACE, "ddl-guard", "data");
 const QUEUE = join(DATA, "queue.jsonl");
 const PIDFILE = join(DATA, "clipd.pid");

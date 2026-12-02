@@ -1,7 +1,7 @@
 /**
  * plan.mjs 的单元测试 —— 提醒时刻计算的安全网。
  *
- * 跑：node --test .opencode/skills/ddl-guard/scripts/
+ * 跑：node app/scripts/plan.test.mjs
  *
  * 这些用例纯靠造数据，不碰数据库、不碰文件。以前要验证「逾期 12 天该不该响」
  * 得真去建一条任务、等它逾期、再看弹不弹，跑完还可能污染库 —— 所以干脆不测。

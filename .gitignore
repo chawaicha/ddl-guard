@@ -6,6 +6,5 @@ node_modules/
 *.tmp
 data/
 .wrangler/
-.deepworks/
 .DS_Store
 Thumbs.db

@@ -30,6 +30,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 // 提醒时刻的纯计算搬去了 plan.mjs（零 I/O、能单测）。这里把它们引回来，
 // 并且把「当前策略」现拼成 ctx 注入进去 —— 以前是读模块级常量，
@@ -53,11 +54,11 @@ const {
 } = pure;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../.."); // .opencode/skills/ddl-guard/scripts -> 工作区根
+const WORKSPACE = findWorkspace();
 const LOCAL_DIR = join(WORKSPACE, "ddl-guard", "data");
 const LOCAL_FILE = join(LOCAL_DIR, "tasks.jsonl");
 
-// 提醒节点与护栏是「策略」，不是代码：住在本技能目录的 references/reminder-nodes.json。
+// 提醒节点与护栏是「策略」，不是代码：住在 app/references/reminder-nodes.json。
 // 改节奏 = 改那个 json，不动这里。文件缺失时用下面的默认值兜底，保证脚本不崩。
 const POLICY_PATH = join(HERE, "..", "references", "reminder-nodes.json");
 const POLICY_DEFAULT = {

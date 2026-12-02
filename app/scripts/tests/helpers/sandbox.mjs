@@ -1,15 +1,14 @@
 /**
- * 测试沙箱 —— 每个测试文件一份独立技能副本，绝不碰真实 data/。
+ * 测试沙箱 —— 每个测试文件一份独立应用副本，绝不碰真实 data/。
  *
  * 为什么这么隔离：
- *   tasks/clip/remind/panel/alarm/notify 六个脚本都靠「脚本目录上溯四层 = 工作区根」
- *   来找数据目录（`<根>/ddl-guard/data`）。所以把 `.opencode/skills/ddl-guard`
- *   整棵树复制到一个临时目录，再在它的「上四层」建一个空的 `ddl-guard/data`，
- *   脚本自然就只看见沙箱里的数据了 —— 不用给生产代码加任何测试专用分支。
+ *   脚本用 `app/workspace.mjs` 向上找「同时有 app/ 和 ddl-guard/ 的那一层」。
+ *   所以把 `app/` 整棵树复制到一个临时目录，再在它的同级建一个空的
+ *   `ddl-guard/data`，脚本自然就只看见沙箱里的数据了。
  *
- *   <tmp>/                                   <- 临时的「工作区根」
- *     .opencode/skills/ddl-guard/            <- 复制来的技能本体
- *     ddl-guard/data/                        <- 空的，测试自己往里放
+ *   <tmp>/                        <- 临时的「仓库根」
+ *     app/                        <- 复制来的应用本体
+ *     ddl-guard/data/             <- 空的，测试自己往里放
  *
  * 三个环境变量（SUPABASE_URL / SUPABASE_KEY / SUPABASE_SERVICE_ROLE_KEY）在
  * 每次 spawn 前都被抹掉，强制走本地 JSONL，避免测试意外连上真库。
@@ -32,10 +31,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // scripts/tests/helpers
-/** 技能本体：.opencode/skills/ddl-guard（含 scripts/ assets/ references/ knowledge/） */
+/** 应用本体：app/（含 scripts/ assets/ references/ context/） */
 export const SKILL_SRC = resolve(HERE, "..", "..", "..");
 /** 真实工作区的数据目录。只用来算哈希，证明测试没碰它。 */
-export const REAL_DATA = join(resolve(SKILL_SRC, "..", "..", ".."), "ddl-guard", "data");
+export const REAL_DATA = join(resolve(SKILL_SRC, ".."), "ddl-guard", "data");
 
 /** 这三个一置空，tasks.mjs 的 USE_SUPABASE 就是 false，全程走本地 JSONL */
 const SUPABASE_ENV = ["SUPABASE_URL", "SUPABASE_KEY", "SUPABASE_SERVICE_ROLE_KEY"];
@@ -101,7 +100,7 @@ export function hashDir(dir) {
 
 export function makeSandbox() {
   const root = mkdtempSync(join(tmpdir(), "ddlg-test-"));
-  const skill = join(root, ".opencode", "skills", "ddl-guard");
+  const skill = join(root, "app");
   const data = join(root, "ddl-guard", "data");
   copyTree(SKILL_SRC, skill);
   mkdirSync(data, { recursive: true });

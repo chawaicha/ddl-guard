@@ -1,7 +1,7 @@
 # DDL Guard 自动化测试
 
 ```bash
-npm test                                  # 在 .opencode/skills/ddl-guard/ 下
+node app/scripts/tests/plan.v2.test.mjs    # 在仓库根目录
 # 等价于：
 node --test "scripts/**/*.test.mjs"
 ```
@@ -14,7 +14,7 @@ node --test "scripts/**/*.test.mjs"
 
 ```
 <临时目录>/                                  ← 临时的「工作区根」
-  .opencode/skills/ddl-guard/                ← 从真实技能目录复制来的副本
+  app/                                        ← 从真实应用目录复制来的副本
   ddl-guard/data/                            ← 空的，测试自己往里放
 ```
 

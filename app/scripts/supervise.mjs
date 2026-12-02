@@ -20,10 +20,11 @@ import { readFileSync, existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 import { chat } from "./llm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const ENV_FILE = join(WORKSPACE, "ddl-guard", ".env");
 const STEPS_FILE = join(WORKSPACE, "ddl-guard", "data", "steps.json");
 const SUPERVISE_KIND = "supervise";

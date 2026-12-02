@@ -31,7 +31,7 @@ export const SHAPES = ["big", "small"];
 
 /* ---------------- 默认策略 ----------------
  *
- * 真实值来自 references/reminder-nodes.json（技能自带）和
+ * 真实值来自 references/reminder-nodes.json（应用自带）和
  * data/settings.json 的 remindOffsets（用户自己改的）。tasks.mjs 读好之后
  * 拼成 ctx 传进来；测的时候自己造一个 ctx 就行，不用改文件。
  */

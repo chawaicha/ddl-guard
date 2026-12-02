@@ -45,7 +45,7 @@
 但用户自己加的提醒、拉人监督、「现在就去做」的承诺静默期一律不动（`replanAll()`）。
 
 > 判据：节点是「用户偏好」而不是「策略常量」。所以它住 `data/settings.json`（本机、可改），
-> 而 7/3/1 天那几个远期档住 `references/reminder-nodes.json`（技能自带、跟着技能版本走）。
+> 而 7/3/1 天那几个远期档住 `references/reminder-nodes.json`（应用自带、跟着应用版本走）。
 
 ### 1.3 自动降级（最重要的一条）
 

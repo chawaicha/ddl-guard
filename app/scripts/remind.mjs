@@ -19,23 +19,25 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 import { tmpdir } from "node:os";
 import { parseWhen } from "./when.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const WORKSPACE = findWorkspace();
 const APP = join(HERE, "..", "assets", "app");
 const ASSET = join(APP, "chase.html");
 const TOAST = join(APP, "soft.html");
 const DIGEST = join(APP, "digest.html");
 const TASKS = join(HERE, "tasks.mjs");
 // 和 tasks.mjs 共用同一个登记簿：这里写「我正贴着谁」，巡检看到就让路
-const SHOWING = join(HERE, "..", "..", "..", "..", "ddl-guard", "data", "showing.json");
+const SHOWING = join(WORKSPACE, "ddl-guard", "data", "showing.json");
 // 弹窗浏览器的 pid：进程被强杀时拿不到任何回调，只能靠这个文件在下次启动时收拾残局
-const EDGEPID = join(HERE, "..", "..", "..", "..", "ddl-guard", "data", "edge.pid");
+const EDGEPID = join(WORKSPACE, "ddl-guard", "data", "edge.pid");
 /* 同一时刻只允许一个弹窗进程：靠 pid 文件互相让路。
    以前只靠 showing.json 挡，挡不住时 alarm 每轮都会 spawn 一个新进程，
    而多开的窗口不会自己消失 —— 这就是「一下弹出来好几个窗口」。 */
-const LOCK = join(HERE, "..", "..", "..", "..", "ddl-guard", "data", "remind.lock");
+const LOCK = join(WORKSPACE, "ddl-guard", "data", "remind.lock");
 const SHOWING_STALE_MS = 20 * 60e3;
 
 function argOf(name) {

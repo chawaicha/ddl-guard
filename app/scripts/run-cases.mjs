@@ -14,11 +14,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const CASES_PATH = join(WORKSPACE, "ddl-guard", "cases", "cases.json");
-const TMP_DIR = join(WORKSPACE, ".deepworks", "tmp", "cases");
+const TMP_DIR = join(WORKSPACE, "ddl-guard", "data", "cases-tmp");
 const PARSER = join(HERE, "parse-deepseek.mjs");
 
 const onlyArg = (() => {

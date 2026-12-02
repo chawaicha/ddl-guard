@@ -19,9 +19,10 @@ import { spawn, execFile } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, appendFileSync, mkdirSync, statSync, renameSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, "..", "..", "..", "..");
+const ROOT = findWorkspace();
 const DATA = join(ROOT, "ddl-guard", "data");
 const PIDFILE = join(DATA, "alarm.pid");
 const LOGFILE = join(DATA, "alarm.log");

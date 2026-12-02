@@ -19,13 +19,14 @@ import { Resolver } from "node:dns/promises";
 import { writeFileSync, readFileSync, existsSync, unlinkSync, appendFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 // 这台机器有 IPv6 地址但走不通（校园网常见）：不指定顺序的话，fetch 会先试 IPv6、
 // 卡到超时。统一先走 IPv4。
 setDefaultResultOrder("ipv4first");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const BIN = join(WORKSPACE, "ddl-guard", "bin", "cloudflared.exe");
 const PORT = Number(process.env.DDLG_PUB_PORT || 47824);
 const URL_FILE = join(WORKSPACE, "ddl-guard", "data", "tunnel.json");

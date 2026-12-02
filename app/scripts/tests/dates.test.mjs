@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import vm from "node:vm";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// 技能目录的 package.json 是 type:module，但 dates.js 是给浏览器 <script src> 用的
+// 应用目录的 package.json 是 type:module，但 dates.js 是给浏览器 <script src> 用的
 // 普通脚本（无 import/export）。用 vm 在独立上下文里跑一遍，取它挂出来的全局对象。
 const sandbox = {};
 sandbox.globalThis = sandbox;

@@ -19,9 +19,10 @@ import net from "node:net";
 import { readFileSync, existsSync, appendFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const ENV_FILE = join(WORKSPACE, "ddl-guard", ".env");
 const LOG_FILE = join(WORKSPACE, "ddl-guard", "data", "notify.log");
 const SUPERVISE_KIND = "supervise";

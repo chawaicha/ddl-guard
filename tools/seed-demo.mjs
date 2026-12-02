@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
-const TASKS = join(ROOT, ".opencode", "skills", "ddl-guard", "scripts", "tasks.mjs");
+const TASKS = join(ROOT, "app", "scripts", "tasks.mjs");
 
 const now = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
@@ -76,7 +76,7 @@ if (r.status !== 0) {
 
 console.log("");
 console.log("演示数据已写入。接下来：");
-console.log("  1. 另开一个窗口：node .opencode/skills/ddl-guard/scripts/panel.mjs");
+console.log("  1. 另开一个窗口：node app/scripts/panel.mjs");
 console.log(`  2. 大约 3 分钟后（${local(now + 3 * 60e3)} 左右）会弹出全屏追杀页`);
 console.log("  3. 追杀页只有「现在就去做」；点它、算对一道三位数，窗口才会关");
 console.log("");

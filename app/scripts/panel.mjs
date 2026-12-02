@@ -4,7 +4,7 @@
  *
  * 职责边界：
  *   - 只做「展示」和「确定性操作」（完成 / 延后 / 删除）
- *   - 不做任何判断：新增、解析、时间换算都留在 DeepWorks 里
+ *   - 不做任何判断：新增、解析、时间换算都留在应用自己的脚本里
  *   - 密钥只在本地进程里，页面拿不到
  *
  * 用法：
@@ -20,6 +20,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findWorkspace } from "../workspace.mjs";
 import { chat } from "./llm.mjs";
 import { parseWhen, parseWhenSmart, whenText } from "./when.mjs";
 import { understand } from "./understand.mjs";
@@ -27,7 +28,7 @@ import { chaseText } from "./plan.mjs";
 import { createSupervision, cancelSupervision, listSupervisions, viewByToken, renderPage, supervisionOf, envGet } from "./supervise.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WORKSPACE = resolve(HERE, "../../../..");
+const WORKSPACE = findWorkspace();
 const STEPS_FILE = join(WORKSPACE, "ddl-guard", "data", "steps.json");
 const STEP_RULES = join(HERE, "..", "references", "step-rules.md");
 const SPLIT_RULES = join(HERE, "..", "references", "split-rules.md");
@@ -253,7 +254,7 @@ function writeSettingsRaw(patch) {
 
 /* ---------------- 拆解（「AI 帮我开个头」） ---------------- */
 //
-// 规则住在 references/step-rules.md，模型走 llm.mjs（DeepWorks 自己的网关）。
+// 规则住在 references/step-rules.md，模型走 llm.mjs（默认直连 DeepSeek）。
 // 结果只缓存在本地 data/steps.json —— 它是展示层缓存，不是任务数据。
 
 function readSteps() {
@@ -418,7 +419,7 @@ async function makeShape({ title, action, due_at }) {
 }
 
 /* 「加一条」把一句话拆成 标题 / 说明 / 核对 / 截止 / 追杀。
-   走和「复制即生成」同一份规则（references/extraction-rules.md + knowledge/校历.md），
+   走和「复制即生成」同一份规则（references/extraction-rules.md + context/校历.md），
    面板这里不再另写一套 prompt —— 时间也交给它，本地 parseWhen 只做超时兜底。 */
 // 实测：精简 prompt 后 4~6 秒；原来 12 秒 < 模型实际 15~35 秒，等于每次都超时降级
 const SAY_TIMEOUT_MS = 20000;

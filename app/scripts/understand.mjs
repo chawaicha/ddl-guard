@@ -3,7 +3,7 @@
  * 手动输入的统一理解引擎。
  *
  * 「复制即生成」那条路之所以抽得准，是因为它的规则全在
- * references/extraction-rules.md（外加 knowledge/校历.md 这类本校事实）。
+ * references/extraction-rules.md（外加 context/校历.md 这类本校事实）。
  * 这里**不另写一套规则**：直接把同一份文件原样发给模型，
  * 只在用户消息前加一行 `MODE: 要填的字段`，走文件末尾「手动输入模式」那节。
  *
@@ -22,7 +22,7 @@ import { chat } from "./llm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RULES_PATH = join(HERE, "..", "references", "extraction-rules.md");
-const KNOWLEDGE_DIR = join(HERE, "..", "knowledge");
+const CONTEXT_DIR = join(HERE, "..", "context");
 
 const DAY = 864e5;
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -37,11 +37,11 @@ export function nowInBeijing(nowMs = Date.now()) {
   );
 }
 
-function loadKnowledge() {
+function loadContext() {
   const files = ["校历.md", "提交渠道.md"];
   const parts = [];
   for (const f of files) {
-    const fp = join(KNOWLEDGE_DIR, f);
+    const fp = join(CONTEXT_DIR, f);
     if (!existsSync(fp)) continue;
     const raw = readFileSync(fp, "utf8").replace(/^\uFEFF/, "").trim();
     if (raw) parts.push(raw);
@@ -56,7 +56,7 @@ export function systemPrompt(nowMs = Date.now()) {
     throw new Error(`规则文件不存在：${RULES_PATH}`);
   }
   const raw = readFileSync(RULES_PATH, "utf8").replace(/^\uFEFF/, "").replace(/\{\{NOW\}\}/g, nowInBeijing(nowMs));
-  return raw + loadKnowledge();
+  return raw + loadContext();
 }
 
 /**
@@ -77,7 +77,7 @@ export function manualPrompt(nowMs = Date.now(), text = "") {
     .replace(/\{\{NOW\}\}/g, nowInBeijing(nowMs));
   // 只有「第 N 周 / 调休 / 放假」这类说法才需要本校校历；其余不带，省 prompt 也省思考
   const needCal = /第\s*[0-9零一二三四五六七八九十]{1,3}\s*周|调休|补课|放假|假期/.test(String(text || ""));
-  return needCal ? raw + loadKnowledge() : raw;
+  return needCal ? raw + loadContext() : raw;
 }
 
 /** 模型偶尔会包 ``` 或包成 {"tasks":[...]}，都拆开 */

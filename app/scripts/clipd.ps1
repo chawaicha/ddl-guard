@@ -17,7 +17,7 @@ param(
 )
 
 if ([string]::IsNullOrWhiteSpace($DataDir)) {
-  $DataDir = Join-Path $PSScriptRoot "..\..\..\..\ddl-guard\data"
+  $DataDir = Join-Path $PSScriptRoot "..\..\ddl-guard\data"
 }
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
 if (-not (Test-Path -LiteralPath $DataDir)) {
@@ -143,8 +143,6 @@ function Test-Keep([string]$text) {
 
 function Add-ToQueue([string]$text, [string]$fp) {
   $src = Get-SourceInfo
-  # 从 DeepWorks 自己窗口复制的大段内容不抓：那多半是 AI 的回答，不是别人发来的通知
-  if ($src.app -match 'DeepWorks' -and $text.Length -gt 300) { return }
   $obj = [ordered]@{
     ts         = (Get-Date).ToUniversalTime().ToString("o")
     sha        = $fp
