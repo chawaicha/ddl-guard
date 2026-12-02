@@ -57,7 +57,7 @@ node tools/seed-demo.mjs
 node app/scripts/panel.mjs
 ```
 
-`seed-demo.mjs` 会写入 3 条演示任务。第一条 10 分钟后截止，按追杀规则会被压到「现在 + 3 分钟」，所以打开面板后 3 分钟左右就能看到全屏追杀页，不用干等。
+`seed-demo.mjs` 会写入 4 条演示任务。第一条 10 分钟后截止，按追杀规则会被压到「现在 + 3 分钟」，所以打开面板后 3 分钟左右就能看到全屏追杀页，不用干等。
 Windows 也可以直接双击 `tools\start-demo.bat`（= 灌数据 + 起面板）。
 
 如果双击闪退（个别 Windows 的换行/权限问题），在仓库根目录依次运行：
@@ -144,7 +144,7 @@ ddl-guard/                      建表 SQL、.env.example、运行数据（data/
 ddl-guard-supervise/            监督人只读页（Cloudflare Pages + Supabase RPC，可选）
 start.bat                       配置模式启动（有 .env 就走 Supabase + 直连模型）
 tools/start-demo.bat            本地演示启动（强制本地 JSON，不碰云端）
-tools/seed-demo.mjs             写入 3 条演示任务
+tools/seed-demo.mjs             写入 4 条演示任务
 docs/screenshots/               界面截图
 ```
 
