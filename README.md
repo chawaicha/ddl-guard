@@ -20,6 +20,8 @@ tools\start-demo.bat
 5. 监督邮件和云端同步是**可选增强**：需要把你自己的 `ddl-guard/.env` 配好（参考 `.env.example`）；不配时监督模块会明确显示“不可用”，不会假装成功。
 6. 紧急停止提醒：在 `ddl-guard\data\` 下建一个空文件 `remind-stop`。
 
+完整的逐项测试清单、无 key/有 key 的差异、监督和邮件的配置步骤，见 [TEACHER_GUIDE.md](TEACHER_GUIDE.md)。
+
 ![今天](docs/screenshots/01-today.png)
 
 ## 这是什么
