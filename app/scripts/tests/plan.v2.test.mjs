@@ -15,6 +15,7 @@ import {
   parseRepeat,
   quietShift,
   rearmChase,
+  repairFutureAuto,
   setChaseMinutes,
   suppressPlan,
   withManualNode,
@@ -35,6 +36,36 @@ const at = (iso) => Date.parse(iso);
 const kinds = (plan) => plan.map((n) => n.kind);
 const nodeOf = (plan, kind) => plan.find((n) => n.kind === kind);
 
+test("自动提醒可以自定义档位：只排设置里的那一档", () => {
+  const due = "2026-11-24T09:00:00Z";
+  const plan = buildRemindPlanV2(due, NOW, {
+    chaseMinutes: 60,
+    autoTiers: [{ n: 2, u: "小时", at: "16:30" }],
+  });
+  assert.ok(nodeOf(plan, "h2"), "应该有一档 2 小时的节点");
+  assert.ok(!nodeOf(plan, KIND_H6));
+  assert.ok(!nodeOf(plan, KIND_H3));
+});
+
+test("一键关闭：只留追杀，不再排任何温和节点", () => {
+  const due = "2026-11-24T09:00:00Z";
+  const plan = buildRemindPlanV2(due, NOW, { chaseMinutes: 60, autoRemind: false });
+  assert.deepEqual(kinds(plan), [CHASE_KIND]);
+});
+
+test("未来自动档不可能已经响过：sent 被修回 false，chase 不动", () => {
+  const plan = [
+    { kind: "h3", at: new Date(NOW + min(60)).toISOString(), sent: true },
+    { kind: CHASE_KIND, at: new Date(NOW + min(30)).toISOString(), sent: true },
+    { kind: "h6", at: new Date(NOW - min(10)).toISOString(), sent: true },
+  ];
+  const r = repairFutureAuto(plan, NOW);
+  assert.equal(r.changed, true);
+  assert.equal(r.plan[0].sent, false);
+  assert.equal(r.plan[1].sent, true); // promise 的 chase 合法
+  assert.equal(r.plan[2].sent, true); // 已经过去的节点不翻
+});
+
 test("剩余 5 天：3d / 1d / 6h / 3h / chase 都在，且都早于追杀", () => {
   const due = "2026-11-24T09:00:00Z"; // 北京 11-24 17:00
   const plan = buildRemindPlanV2(due, NOW);
@@ -47,6 +78,16 @@ test("剩余 5 天：3d / 1d / 6h / 3h / chase 都在，且都早于追杀", () 
   for (const n of plan) {
     if (n.kind !== CHASE_KIND) assert.ok(at(n.at) < at(chase.at), `${n.kind} 应该在追杀之前`);
   }
+});
+
+test("静默顺延合并后，相对标签按实际剩余时间重算", () => {
+  const now = Date.parse("2026-12-03T02:00:00Z"); // 北京 12-03 10:00
+  const due = "2026-12-04T02:00:00Z"; // 北京 12-04 10:00
+  const plan = buildRemindPlanV2(due, now, { chaseMinutes: 60, createdMs: now });
+  const h6 = nodeOf(plan, KIND_H6);
+  assert.equal(at(h6.at), at("2026-12-03T23:00:00Z")); // 04:00 -> 07:00
+  assert.equal(h6.label, "3 小时后截止");
+  assert.equal(nodeOf(plan, KIND_H3), undefined); // 同一分钟，合并
 });
 
 test("剩余 2 天：没有「提前三天」，但有一天的", () => {

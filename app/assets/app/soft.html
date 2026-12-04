@@ -7,23 +7,93 @@
 <title>温和提醒</title>
 <link rel="stylesheet" href="/app.css">
 <style>
-  /* 温和提醒：右下角一条通知，点开在同一窗口里变成卡片（不占满屏） */
-  html,body{height:100%;margin:0;background:transparent;overflow:hidden}
+  /* 温和提醒：全屏窗口，中间一张小卡片，周围是带花纹的底 */
+  html,body{height:100%;margin:0;background:#F3EEE3;overflow:hidden}
   body{
-    box-sizing:border-box;padding:10px;
+    box-sizing:border-box;padding:5vmin;
+    display:grid;place-items:center;
     font:400 13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     color:var(--txt);-webkit-font-smoothing:antialiased;
   }
+  body::before{
+    content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;
+    background:
+      radial-gradient(ellipse at 12% 6%,rgba(112,153,137,.34),transparent 42%),
+      radial-gradient(ellipse at 90% 94%,rgba(218,171,96,.30),transparent 40%),
+      radial-gradient(ellipse at 76% 10%,rgba(255,255,255,.62),transparent 36%),
+      radial-gradient(rgba(112,100,80,.18) 1px,transparent 1.2px);
+    background-size:auto,auto,auto,26px 26px;
+  }
+  body::after{
+    content:"";position:fixed;inset:24px;z-index:1;pointer-events:none;
+    border:1px solid rgba(95,84,64,.13);border-radius:34px;
+    box-shadow:inset 0 0 90px rgba(255,255,255,.35);
+  }
+  .stage-halo{
+    position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+    width:min(780px,94vw);height:min(460px,72vh);z-index:-1;pointer-events:none;
+    background:radial-gradient(ellipse,rgba(255,255,255,.82),rgba(255,255,255,0) 68%);
+    filter:blur(26px);
+  }
+  .deco{position:fixed;pointer-events:none;z-index:0}
+  .orb{width:42vmin;height:42vmin;border-radius:50%;filter:blur(28px);opacity:.55}
+  .orb-a{left:-10vmin;top:-8vmin;background:radial-gradient(circle,#CFE2DC,transparent 68%)}
+  .orb-b{right:-12vmin;bottom:-12vmin;background:radial-gradient(circle,#E7D4AC,transparent 68%)}
+  .ring{width:46vmin;height:46vmin;border:1px solid rgba(111,152,136,.24);border-radius:50%}
+  .ring::after{content:"";position:absolute;inset:7vmin;border:1px solid rgba(111,152,136,.16);border-radius:50%}
+  .ring-a{left:-16vmin;bottom:-14vmin}
+  .ring-b{right:-18vmin;top:-12vmin;border-color:rgba(190,148,82,.22)}
+  .ring-b::after{border-color:rgba(190,148,82,.14)}
+  .leaf{
+    width:25vmin;height:39vmin;border-radius:100% 0 100% 0;
+    background:linear-gradient(145deg,rgba(111,152,136,.24),rgba(111,152,136,.03));
+    opacity:.75;filter:blur(.2px)
+  }
+  .leaf::after{
+    content:"";position:absolute;left:52%;top:8%;bottom:8%;width:1px;
+    background:rgba(255,255,255,.5);transform:rotate(45deg)
+  }
+  .leaf-a{left:8vmin;top:12vmin;transform:rotate(-24deg)}
+  .leaf-b{
+    right:9vmin;bottom:10vmin;transform:rotate(154deg);
+    background:linear-gradient(145deg,rgba(190,148,82,.22),rgba(190,148,82,.03))
+  }
+  .orbit{width:54vmin;height:30vmin;border:1px dashed rgba(111,152,136,.18);border-radius:50%}
+  .orbit-a{left:3vmin;top:24vmin;transform:rotate(-17deg)}
+  .orbit-b{right:2vmin;bottom:22vmin;transform:rotate(15deg);border-color:rgba(190,148,82,.18)}
+  .spark{
+    font-size:2.4vmin;line-height:1;color:rgba(190,148,82,.5);
+    text-shadow:0 0 18px rgba(218,171,96,.35);z-index:0
+  }
+  .s1{left:27%;top:18%}
+  .s2{right:24%;top:26%;font-size:1.7vmin;color:rgba(111,152,136,.45)}
+  .s3{right:17%;bottom:25%;font-size:1.5vmin}
+  .brand{
+    left:34px;top:30px;font:600 10.5px/1.2 "Segoe UI",sans-serif;letter-spacing:.28em;
+    color:rgba(95,84,64,.42);z-index:2
+  }
+  .brand span{font-weight:400;letter-spacing:.18em;color:rgba(95,84,64,.28)}
+  .hint{
+    left:50%;bottom:30px;transform:translateX(-50%);z-index:2;
+    font:400 10.5px/1.4 "Segoe UI",sans-serif;letter-spacing:.13em;
+    color:rgba(95,84,64,.36);white-space:nowrap
+  }
   #box{
-    height:100%;box-sizing:border-box;display:flex;flex-direction:column;
-    background:var(--card);border:1px solid var(--line2);border-radius:16px;
-    box-shadow:0 16px 40px rgba(28,32,27,.16),0 2px 6px rgba(28,32,27,.06);
+    width:min(620px,90vw);height:auto;max-height:86vh;box-sizing:border-box;
+    display:flex;flex-direction:column;
+    background:rgba(255,255,255,.94);border:1px solid var(--line2);
+    border-radius:26px;position:relative;z-index:2;
+    box-shadow:0 34px 90px rgba(28,32,27,.22),0 4px 16px rgba(28,32,27,.08);
     overflow:hidden;transition:box-shadow .18s ease;
   }
+  @media (max-width:700px){
+    .ring,.leaf,.orbit,.spark,.brand{display:none}
+    .hint{bottom:16px}
+    body::after{inset:12px;border-radius:22px}
+  }
   body[data-stage="toast"]{cursor:pointer}
-  body[data-stage="toast"] #box:hover{box-shadow:0 20px 46px rgba(28,32,27,.22)}
-  body[data-stage="toast"]{padding:0}
-  body[data-stage="toast"] #box{border-radius:14px}
+  body[data-stage="toast"] #box{cursor:default}
+  body[data-stage="toast"] #box:hover{box-shadow:0 34px 90px rgba(28,32,27,.24)}
 
   /* 头部：两种形态共用 */
   .hd{display:flex;align-items:center;gap:9px;padding:11px 13px;flex:none}
@@ -41,8 +111,13 @@
     border-radius:99px;padding:4px 11px;font-size:11.5px;cursor:pointer;white-space:nowrap
   }
   .act:hover{border-color:var(--brand);color:var(--brand)}
-  .x{flex:none;border:0;background:none;color:var(--faint);font-size:16px;line-height:1;padding:2px 3px;cursor:pointer}
-  .x:hover{color:var(--txt)}
+  .x{
+    flex:none;width:30px;height:30px;border:1px solid var(--line2);border-radius:50%;
+    background:#fff;color:var(--sub);font-size:17px;line-height:1;cursor:pointer;
+    display:grid;place-items:center;box-shadow:0 2px 7px rgba(28,32,27,.08);
+    transition:transform .15s ease,background .15s ease,color .15s ease
+  }
+  .x:hover{background:#F7F3EA;color:var(--txt);transform:rotate(90deg)}
 
   /* 卡片形态的内容区 */
   .merge{
@@ -106,6 +181,19 @@
 </style>
 </head>
 <body data-stage="toast">
+<div class="stage-halo" aria-hidden="true"></div>
+<div class="deco orb orb-a" aria-hidden="true"></div>
+<div class="deco orb orb-b" aria-hidden="true"></div>
+<div class="deco ring ring-a" aria-hidden="true"></div>
+<div class="deco ring ring-b" aria-hidden="true"></div>
+<div class="deco leaf leaf-a" aria-hidden="true"></div>
+<div class="deco leaf leaf-b" aria-hidden="true"></div>
+<div class="deco orbit orbit-a" aria-hidden="true"></div>
+<div class="deco orbit orbit-b" aria-hidden="true"></div>
+<div class="deco spark s1" aria-hidden="true">✦</div>
+<div class="deco spark s2" aria-hidden="true">✦</div>
+<div class="deco spark s3" aria-hidden="true">✦</div>
+<div class="deco brand" aria-hidden="true">DDL GUARD <span>/ SOFT NUDGE</span></div>
 <div id="box">
   <div class="hd">
     <span class="ico" aria-hidden="true">🔔</span>
@@ -123,32 +211,19 @@
     <button class="pri" id="ok" type="button">知道了</button>
   </div>
 </div>
+<div class="deco hint" aria-hidden="true">按 Alt + F4 或右上角 × 关闭</div>
 <script>
 const $ = (s) => document.querySelector(s);
 const pad2 = (n) => String(n).padStart(2, "0");
 const picked = new Set();
 let state = null;
 
-/* ---------- 两种形态：右下角一条通知 ↔ 点开后的卡片（都不占满屏） ---------- */
-const W_TOAST = 400, H_TOAST = 104, W_CARD = 400, H_CARD = 600, MARGIN = 20;
-let expanded = false;
+/* ---------- 全屏窗口，中间一张卡片；不再 resize，也没有 toast↔card 切换 ---------- */
+let expanded = true;
 
-function place(w, h) {
-  // 窗口尺寸由 remind.mjs 启动时定；这里在允许的情况下自己贴回右下角
-  try {
-    const x = Math.max(0, (screen.availWidth || 1440) - w - MARGIN);
-    const y = Math.max(0, (screen.availHeight || 900) - h - MARGIN);
-    window.resizeTo(w, h);
-    window.moveTo(x, y);
-  } catch {}
-}
 function applyStage() {
   document.body.dataset.stage = expanded ? "card" : "toast";
   $("#toggle").textContent = expanded ? "收起" : "展开";
-  // 高度按条数算：1 条就一张小卡，多了再长高（最多 H_CARD），不留大片空白
-  const n = (state && state.items ? state.items.length : 1) || 1;
-  const cardH = Math.max(230, Math.min(H_CARD, 178 + n * 84));
-  place(expanded ? W_CARD : W_TOAST, expanded ? cardH : H_TOAST);
 }
 function expand() {
   if (expanded) return;
@@ -243,6 +318,8 @@ async function preview() {
 async function snooze(at, mode) {
   const r = await act({ type: "snooze", mode, at: at.toISOString() });
   if (!r.ok) { showPrev(r.message || "没设上，再试一次", true); return; }
+  // 队列里还有下一条：服务端已经切到下一件，刷新而不是关窗（关窗会被当成闪退重开）
+  if (r.next) { location.reload(); return; }
   window.close();
 }
 
@@ -268,9 +345,18 @@ $("#ok").onclick = async (e) => {
   e.stopPropagation();
   const r = await act({ type: "ack" });
   if (!r.ok) { alert(r.message || "没关上，再点一次"); return; }
+  if (r.next) { location.reload(); return; }
   window.close();
 };
-$("#close").onclick = (e) => { e.stopPropagation(); window.close(); };
+$("#close").onclick = (e) => {
+  e.stopPropagation();
+  // 关了就是关了：让服务端直接关浏览器，不重开；window.close 作为兜底。
+  fetch("/close", { method: "POST", cache: "no-store" }).catch(() => {});
+  window.close();
+};
+
+/* 心跳：让 remind.mjs 知道窗口还活着。没有它，Edge 启动器一退出就会被误判成闪退。 */
+setInterval(() => { fetch("/ping", { cache: "no-store" }).catch(() => {}); }, 1500);
 
 (async () => {
   state = await (await fetch("/state")).json();

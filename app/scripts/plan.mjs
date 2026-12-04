@@ -303,7 +303,7 @@ export function buildRemindPlan(dueIso, nowMs = Date.now(), ctx = DEFAULT_PLAN_C
     });
   }
 
-  return plan.sort((a, b) => a.at.localeCompare(b.at));
+  return plan.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
 }
 
 /* ---------------- plan 里的节点工具 ---------------- */
@@ -329,7 +329,7 @@ export function shapeOf(plan) {
 export function withShape(plan, shape) {
   const rest = (Array.isArray(plan) ? plan : []).filter((n) => n && n.kind !== SHAPE_KIND);
   const node = shapeNode(shape);
-  return (node ? [node, ...rest] : rest).sort((a, b) => a.at.localeCompare(b.at));
+  return (node ? [node, ...rest] : rest).sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
 }
 
 export function planMeta(plan) {
@@ -345,11 +345,31 @@ export function planMeta(plan) {
 export function isReminder(n) {
   return (
     Boolean(n) &&
+    !n.disabled &&
     n.kind !== MUTED_KIND &&
     n.kind !== SHAPE_KIND &&
     n.kind !== SUPERVISE_KIND &&
     n.kind !== PROMISE_KIND
   );
+}
+
+/**
+ * 自动档的 sent 如果指向未来，说明是旧计划/改截止后留下的脏状态：
+ * 一次「还没到」的提醒不可能已经响过。读列表和巡检前先把它翻回 false。
+ * 只修自动档（h/d/today/day0），不碰 chase（promise 合法）和 custom。
+ */
+export function repairFutureAuto(plan, nowMs = Date.now()) {
+  let changed = false;
+  const arr = (Array.isArray(plan) ? plan : []).map((n) => {
+    if (!n || !n.sent || !/^(?:h\d+|d\d+|today|day0)$/.test(String(n.kind))) return n;
+    const t = Date.parse(n.at);
+    if (Number.isFinite(t) && t > nowMs + 5 * 60e3) {
+      changed = true;
+      return { ...n, sent: false };
+    }
+    return n;
+  });
+  return { plan: arr, changed };
 }
 
 /** 这条任务是不是处在「点了现在就去做」的静默期 */
@@ -460,10 +480,13 @@ export function dndHits(rows, dnd, now, showing, ctx = DEFAULT_PLAN_CTX) {
   const pings = { ...((dnd && dnd.pings) || {}) };
   const out = [];
   let changed = false;
+  // 自动提醒全局关闭时，勿扰的 40/5 兜底也不该把人叫起来
+  if (ctx.autoRemind === false) return { hits: out, pings, changed };
   const [m40, m5] = ctx.dndPingMinutes;
 
   for (const r of rows || []) {
     if (!r.due_at) continue;
+    if (isTaskMuted(r.remind_plan)) continue;
     if (showing.has(r.id)) continue;
     // 已经点过「现在就去做」的任务只剩最后一小时那条，40/5 兜底不再插嘴
     if (isPromised(r.remind_plan)) continue;
@@ -533,6 +556,38 @@ export const KIND_D3 = "d3";
 export const KIND_H6 = "h6";
 export const KIND_H3 = "h3";
 export const KIND_MANUAL = "snooze";
+
+/** 自动提醒的出厂四档；设置页可以改数字/单位/那天的时刻 */
+export const DEFAULT_AUTO_TIERS = [
+  { n: 3, u: "天", at: "16:30" },
+  { n: 1, u: "天", at: "16:30" },
+  { n: 6, u: "小时", at: "16:30" },
+  { n: 3, u: "小时", at: "16:30" },
+];
+
+/** 洗一遍设置里的四档：1~30、天/小时、天档的 HH:MM；最多 6 档 */
+export function normalizeAutoTiers(list) {
+  const out = [];
+  const seen = new Set();
+  for (const x of Array.isArray(list) ? list : []) {
+    const n = Math.round(Number(x && x.n));
+    if (!Number.isFinite(n) || n < 1 || n > 30) continue;
+    const u = x && x.u === "天" ? "天" : "小时";
+    const atRaw = String((x && x.at) || "16:30");
+    const m = /^(\d{1,2}):(\d{2})$/.exec(atRaw);
+    const hh = m ? +m[1] : 16;
+    const mm = m ? +m[2] : 30;
+    const at = `${String(Math.min(23, Math.max(0, hh))).padStart(2, "0")}:${String(
+      Math.min(59, Math.max(0, mm))
+    ).padStart(2, "0")}`;
+    const key = `${n}|${u}|${u === "天" ? at : ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ n, u, at });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
 
 /** 这条任务设的追杀偏移（分钟），拿不到就用默认 60 */
 export function chaseMinutesOf(plan, fallback = CHASE_DEFAULT_MINUTES) {
@@ -624,26 +679,35 @@ export function buildRemindPlanV2(dueIso, nowMs = Date.now(), ctx = DEFAULT_PLAN
     const at = quietShift(atMs);
     if (!Number.isFinite(at) || at < nowMs + 60e3) return;
     if (at >= chaseMs) return; // 必须严格早于追杀
-    out.push({ kind, label, at: new Date(at).toISOString(), sent: false });
+    // 6h/3h 被静默期顺延后会合并到同一天早上：标签必须按「实际排到的时刻」
+    // 重新算，不能还写原来的 6 小时——否则 07:00 会显示成「6 小时后截止」。
+    const shown =
+      /^h\d+$/.test(kind)
+        ? nearNodeOf(Math.max(1, Math.round((dueMs - at) / 60e3))).label
+        : label;
+    out.push({ kind, label: shown, at: new Date(at).toISOString(), sent: false });
   };
 
   // 剩余不足 1 小时：直接追杀，不再塞温和卡片（规则①）
-  if (remaining > 3600e3) {
-    // 1–3 小时：6h / 3h 都已过点，建的时候先温和提醒一次
+  if (remaining > 3600e3 && ctx.autoRemind !== false) {
+    // 1–3 小时：档位都已过点，建的时候先温和提醒一次
     if (remaining <= 3 * 3600e3) {
       push(KIND_TODAY, "刚记下就要到点了", nowMs + 60e3);
     }
 
-    push(KIND_H6, "6 小时后截止", dueMs - 6 * 3600e3);
-    push(KIND_H3, "3 小时后截止", dueMs - 3 * 3600e3);
-
-    if (remaining > 24 * 3600e3) {
-      const p1 = bjParts(dueMs - 86400e3);
-      push(KIND_D1, "提前一天", bjTime(p1.y, p1.m, p1.d, ctx.remindHour, ctx.remindMinute));
-    }
-    if (remaining > 3 * 86400e3) {
-      const p3 = bjParts(dueMs - 3 * 86400e3);
-      push(KIND_D3, "提前三天", bjTime(p3.y, p3.m, p3.d, ctx.remindHour, ctx.remindMinute));
+    const tiers = normalizeAutoTiers(ctx.autoTiers);
+    for (const t of tiers.length ? tiers : DEFAULT_AUTO_TIERS) {
+      if (t.u === "天") {
+        const p = bjParts(dueMs - t.n * 86400e3);
+        const [hh, mm] = t.at.split(":").map(Number);
+        push(
+          `d${t.n}`,
+          `提前${t.n}天`,
+          bjTime(p.y, p.m, p.d, Number.isFinite(hh) ? hh : 16, Number.isFinite(mm) ? mm : 30)
+        );
+      } else {
+        push(`h${t.n}`, `${t.n} 小时后截止`, dueMs - t.n * 3600e3);
+      }
     }
 
     // 创建当天 16:30：任务出现的那天就得让人知道有这回事；已过 16:30 就立刻提醒。
@@ -657,7 +721,7 @@ export function buildRemindPlanV2(dueIso, nowMs = Date.now(), ctx = DEFAULT_PLAN
   // 同一分钟去重，保留先出现的（越具体的 label 越先 push）
   const seen = new Set();
   const uniq = [];
-  for (const n of out.sort((a, b) => a.at.localeCompare(b.at))) {
+  for (const n of out.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))) {
     const key = Math.round(Date.parse(n.at) / 60e3);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -716,11 +780,17 @@ export function withManualNode(plan, atMs) {
 }
 
 /** 下一个还没发的提醒节点（面板上的「下一提醒节点」） */
+/** 整条任务被「关闭本条提醒」静音了（自动 + 手动一起，chase 另有开关） */
+export function isTaskMuted(plan) {
+  return (Array.isArray(plan) ? plan : []).some((n) => n && n.kind === MUTED_KIND && n.all);
+}
+
 export function nextRemindNode(plan) {
+  if (isTaskMuted(plan)) return null;
   const arr = Array.isArray(plan) ? plan : [];
   return (
     arr
-      .filter((n) => n && !n.sent && isReminder(n) && n.kind !== CHASE_KIND)
+      .filter((n) => n && !n.sent && !n.disabled && isReminder(n) && n.kind !== CHASE_KIND)
       .sort((a, b) => String(a.at).localeCompare(String(b.at)))[0] || null
   );
 }
@@ -789,7 +859,7 @@ export function setChaseMinutes(plan, minutes, dueIso, nowMs = Date.now(), opts 
 }
 
 /** 界面要显示的一条任务的追杀状态：
- *   default = 跟着设置里的全局默认；custom = 这条自己设的；off = 这条不拦
+ *   default = 跟着设置里的全局默认；custom = 这条自己设的；off = 这条不追杀
  */
 export function chaseInfo(plan) {
   const n = chaseNodeOf(plan);

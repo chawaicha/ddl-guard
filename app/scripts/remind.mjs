@@ -15,13 +15,14 @@
  */
 
 import http from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, appendFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findWorkspace } from "../workspace.mjs";
 import { tmpdir } from "node:os";
 import { parseWhen } from "./when.mjs";
+import { guardKey, bumpBudget, shouldStop, normalizeBudget, clearBudget, RAPID_MS } from "./remind-guard.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKSPACE = findWorkspace();
@@ -38,7 +39,12 @@ const EDGEPID = join(WORKSPACE, "ddl-guard", "data", "edge.pid");
    以前只靠 showing.json 挡，挡不住时 alarm 每轮都会 spawn 一个新进程，
    而多开的窗口不会自己消失 —— 这就是「一下弹出来好几个窗口」。 */
 const LOCK = join(WORKSPACE, "ddl-guard", "data", "remind.lock");
+const BUDGET_FILE = join(WORKSPACE, "ddl-guard", "data", "remind-budget.json");
+const STOP_FILE = join(WORKSPACE, "ddl-guard", "data", "remind-stop");
 const SHOWING_STALE_MS = 20 * 60e3;
+function userStopped() {
+  return existsSync(STOP_FILE);
+}
 
 function argOf(name) {
   const i = process.argv.indexOf(name);
@@ -143,7 +149,7 @@ const LOCKED_MSG = "🚨不许拖延！赶紧滚去干活！";
 const LOCKED_CLOSE_MSG = "🚨不到 30 分钟就截止了，赶紧交！";
 const timeoutMs = Number(argOf("--timeout") || 15 * 60 * 1000);
 const selftest = process.argv.includes("--selftest");
-const noOpen = process.argv.includes("--no-open") || selftest;
+const noOpen = process.argv.includes("--no-open") || selftest || process.env.DDLG_NO_POPUP === "1";
 // 三种形态：温和小卡 / 全屏追杀 / 每日新增汇总。alarm 侧保证温和排在追杀前面。
 const firstQ = queue[0] || {};
 const STAGE = firstQ.type === "digest" ? "digest" : firstQ.mode === "chase" ? "chase" : "soft";
@@ -153,8 +159,15 @@ if (STAGE === "soft") queue = queue.filter((q) => q.mode !== "chase");
 const HTML = readFileSync(STAGE === "chase" ? ASSET : STAGE === "digest" ? DIGEST : TOAST, "utf8");
 
 let browser = null;
+let currentProfile = null;
 let server = null;
 let closing = false;
+// 用户已经在弹窗里处理完（知道了 / 延后 / 答对了）：接下来 window.close 是正常的，
+// 不能再被 exit 处理器当成「被强行关掉」重开一遍 —— 那正是关窗后闪一下又回来的原因。
+let actionDone = false;
+// 页面每 1.5 秒打一次 /ping。用它判断窗口是不是真的没了：
+// msedge 的启动器进程退出 ≠ 窗口关闭，靠进程反查在部分机器上还会被拒绝访问。
+let lastPagePing = 0;
 // Alt+F4 / 任务管理器关窗都拦不住，那就关了再开：只要任务没处理完，窗口就一直在
 let pageUrl = null;
 /** 最后一小时弹窗在「截止之后再挂多久」——超过就撤，不再永远挂着 */
@@ -242,13 +255,56 @@ function checkChallenge(proof, forType) {
 /* ---------------- 动作 ---------------- */
 
 function runTasks(args) {
-  const r = spawnSync(process.execPath, [TASKS, ...args], { encoding: "utf8", windowsHide: true });
-  const out = (r.stdout || "").trim();
-  if (r.status !== 0) {
-    console.error(`[tasks] ${(r.stderr || out).trim()}`);
-    return { ok: false, message: (r.stderr || "").trim().slice(0, 200) };
+  try {
+    const r = spawnSync(process.execPath, [TASKS, ...args], { encoding: "utf8", windowsHide: true });
+    const out = (r.stdout || "").trim();
+    if (r.status !== 0) {
+      console.error(`[tasks] ${(r.stderr || out).trim()}`);
+      return { ok: false, message: (r.stderr || "").trim().slice(0, 200) };
+    }
+    return { ok: true, message: out };
+  } catch (e) {
+    console.error(`[tasks] ${e.message}`);
+    return { ok: false, message: e.message };
   }
-  return { ok: true, message: out };
+}
+
+/* ---------------- 重开预算：防止窗口闪退时无限重开 ---------------- */
+
+function readBudgets() {
+  try {
+    const j = JSON.parse(readFileSync(BUDGET_FILE, "utf8").replace(/^\uFEFF/, ""));
+    return j && typeof j === "object" && !Array.isArray(j) ? j : {};
+  } catch {
+    return {};
+  }
+}
+function writeBudgets(b) {
+  try {
+    mkdirSync(dirname(BUDGET_FILE), { recursive: true });
+    writeFileSync(BUDGET_FILE, JSON.stringify(b, null, 2), "utf8");
+  } catch {}
+}
+function budgetBlocked() {
+  const key = guardKey(state);
+  return shouldStop(normalizeBudget(readBudgets()[key], Date.now()));
+}
+function clearGuard() {
+  const key = guardKey(state);
+  const b = readBudgets();
+  clearBudget(b, key);
+  writeBudgets(b);
+}
+function disarmChase() {
+  if (state.demo || !state.id) return;
+  const ids = state.groupItems && state.groupItems.length ? state.groupItems.map((x) => x.id) : [state.id];
+  for (const id of ids) runTasks(["promise", id]);
+}
+function stopByGuard(reason) {
+  console.error(`[guard] ${reason}`);
+  // 追杀页反复闪退：标成已处理，避免 alarm 每分钟再拉一个新的进程
+  if (state.mode === "chase") disarmChase();
+  shutdown(0);
 }
 
 const CLOSED_STATUS = ["done", "dropped"];
@@ -446,6 +502,8 @@ function workArea() {
 }
 
 function openBrowser(url) {
+  const profile = join(tmpdir(), "ddl-guard", `edge-profile-v3-${process.pid}`);
+  currentProfile = profile;
   killStaleBrowser();
   takeOver();
   const edge = findEdge();
@@ -455,11 +513,16 @@ function openBrowser(url) {
   }
   pageUrl = url;
   lastOpenAt = Date.now();
+  lastPagePing = Date.now(); // 页面还没加载完时也给一个宽限，别把启动器退出当成闪退
   // 重开也算"还在屏上"：刷新登记时间，免得巡检 20 分钟后当成过期又开一个窗
   markShowing();
   // 固定配置目录：每次都用新目录的话，Edge 会当成"首次启动"，
   // 每次都弹同步 / 引导提示。
-  const profile = join(process.env.LOCALAPPDATA || tmpdir(), "ddl-guard", "edge-profile");
+  // 放在用户临时目录：%LOCALAPPDATA%\ddl-guard 在部分机器上被管理员进程改过 ACL，
+  // Edge 用那个目录会只起后台进程、不显示窗口；临时目录始终可写。
+  // 每次提醒进程用独立 profile：Alt+F4 后 Edge 有时会留下一个没有窗口的后台实例，
+  // 下一次 --app 被这个实例接走，就只剩后台进程、屏幕上没有窗口。
+  // 独立 profile 强制起一个真正的新浏览器实例。
   // DDL_BROWSER_HEADLESS=1 供自动化测试用：不出窗口，但页面和进程行为一致
   const headless = process.env.DDL_BROWSER_HEADLESS === "1";
   // 温和卡片 / 每日汇总：右下角、无地址栏、不占满屏；追杀：全屏 kiosk
@@ -467,19 +530,24 @@ function openBrowser(url) {
   // 屏幕小一点窗口就跑到屏幕外，Windows 会把它拽回来甚至最大化 ——
   // 用户看到的就是「温和提醒铺满整个屏幕」。
   // 温和期先给一条通知那么大，用户点开时页面自己 resizeTo 成卡片。
+  // 温和提醒也复用追杀那条 kiosk 路线：全屏窗口里只放一张居中的卡片。
+  // 普通小窗口在这台机器/会话里拿不到窗口句柄，kiosk 才能稳定显示。
   const wa = workArea();
-  const box = STAGE === "digest" ? { w: 420, h: 560 } : { w: 400, h: 104 };
-  const posX = Math.max(0, wa.x + wa.w - box.w - 20);
-  const posY = Math.max(0, wa.y + wa.h - box.h - 20);
-  const winArgs =
-    STAGE !== "chase"
-      ? [
-          headless ? "--headless=new" : "--app=" + url,
-          ...(headless ? [url] : []),
-          `--window-size=${box.w},${box.h}`,
-          `--window-position=${posX},${posY}`,
-        ]
-      : [headless ? "--headless=new" : "--kiosk", url];
+  const box = STAGE === "digest" ? { w: 420, h: 560 } : { w: 480, h: 240 };
+  const kiosk = STAGE === "chase" || STAGE === "soft";
+  const winArgs = kiosk
+    ? [headless ? "--headless=new" : "--kiosk"]
+    : [
+        ...(headless ? ["--headless=new"] : []),
+        `--window-size=${box.w},${box.h}`,
+      ];
+  try {
+    appendFileSync(
+      join(WORKSPACE, "ddl-guard", "data", "remind-debug.log"),
+      `[${new Date().toLocaleString("zh-CN", { hour12: false })}] open stage=${STAGE} headless=${headless} args=${[...winArgs, url].join(" ")}\n`,
+      "utf8"
+    );
+  } catch {}
   // 清掉孤儿窗口：showing 里没有在显示的提醒、却还挂着我们的实例，
   // 说明是之前那轮没关干净的（否则每弹一次就多一扇窗）。
   try {
@@ -494,17 +562,63 @@ function openBrowser(url) {
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-sync",
+      "--disable-background-mode",
+      "--disable-backgrounding-occluded-windows",
       "--disable-features=Translate,msEdgeSync,msEdgeIdentity",
       "--autoplay-policy=no-user-gesture-required",
+      url,
     ],
-    { stdio: "ignore", windowsHide: true }
+    { stdio: "ignore", windowsHide: true, detached: true }
   );
   try {
     writeFileSync(EDGEPID, String(browser.pid), "utf8");
+    appendFileSync(
+      join(WORKSPACE, "ddl-guard", "data", "remind-debug.log"),
+      `[${new Date().toLocaleString("zh-CN", { hour12: false })}] spawn pid=${browser.pid} edge=${edge}\n`,
+      "utf8"
+    );
   } catch {}
-  browser.on("error", (e) => console.error("启动浏览器失败：", e.message));
-  browser.on("exit", () => {
+  browser.on("error", (e) => {
+    console.error("启动浏览器失败：", e.message);
+    try {
+      appendFileSync(
+        join(WORKSPACE, "ddl-guard", "data", "remind-debug.log"),
+        `[${new Date().toLocaleString("zh-CN", { hour12: false })}] spawn error: ${e.message}\n`,
+        "utf8"
+      );
+    } catch {}
+  });
+  // Edge 被 Alt+F4 后有时会留在后台进程里，下一次 --kiosk 被它接走，
+  // 窗口会开在任务栏/后台而不是前台。启动后把我们的窗口激活一次。
+  if (!headless) {
+    const activate = () => {
+      try {
+        const title = STAGE === "chase" ? "追杀时刻" : STAGE === "digest" ? "新增" : "温和提醒";
+        spawnSync(
+          "powershell",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$w = New-Object -ComObject WScript.Shell; " +
+              `Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*${title}*' } | Select-Object -First 1 | ForEach-Object { $w.AppActivate($_.Id) | Out-Null }`,
+          ],
+          { stdio: "ignore", timeout: 4000, windowsHide: true }
+        );
+      } catch {}
+    };
+    setTimeout(activate, 1200).unref();
+    setTimeout(activate, 2600).unref();
+  }
+  browser.on("exit", (code, signal) => {
     browser = null;
+    try {
+      appendFileSync(
+        join(WORKSPACE, "ddl-guard", "data", "remind-debug.log"),
+        `[${new Date().toLocaleString("zh-CN", { hour12: false })}] browser exit code=${code} signal=${signal} actionDone=${actionDone}\n`,
+        "utf8"
+      );
+    } catch {}
     // 锁已经不是自己 → 被新一轮接管了，安静退出，别把窗口抢回来
     if (lockPid() && lockPid() !== process.pid) {
       try { unlinkSync(EDGEPID); } catch {}
@@ -514,40 +628,127 @@ function openBrowser(url) {
     try {
       unlinkSync(EDGEPID);
     } catch {}
-    if (closing || selftest) return; // 任务办完了自己关的，不再重开
-    // 汇总是一次性窗口：关掉就结束，不要像追杀页那样拽回来
-    if (STAGE === "digest") {
-      shutdown(0);
-      return;
-    }
-    // 用户在面板勾了「完成」/放弃/删了：这条已经不用催了，别再拽回来
-    if (taskClosed()) {
-      console.error("[force] 任务已处理，不再重开");
-      shutdown(0);
-      return;
-    }
-    // 关窗 ≠ 放行：只要任务没处理完，过一秒就把它拽回来
-    const quick = Date.now() - lastOpenAt < 1500;
-    fastExits = quick ? fastExits + 1 : 0;
-    if (fastExits >= 5) {
-      console.error("[force] 浏览器连续 5 次启动即退出，先不重开（检查 Edge 配置目录）");
-      return;
-    }
-    reopenCount++;
-    console.error(`[force] 窗口被强行关闭（第 ${reopenCount} 次），重新打开`);
-    clearTimeout(reopenTimer);
-    reopenTimer = setTimeout(() => {
-      if (closing || !pageUrl) return;
-      openBrowser(pageUrl);
-    }, 1200);
+    if (closing || selftest || actionDone) return; // 任务办完了自己关的，不再重开
+
+    const handleClosed = () => {
+      if (closing || selftest || actionDone) return;
+      // 汇总是一次性窗口：关掉就结束，不要像追杀页那样拽回来
+      if (STAGE === "digest") {
+        shutdown(0);
+        return;
+      }
+      // 用户在面板勾了「完成」/放弃/删了：这条已经不用催了，别再拽回来
+      if (taskClosed()) {
+        console.error("[force] 任务已处理，不再重开");
+        shutdown(0);
+        return;
+      }
+      // 紧急停止：用户放了这个文件就不再重开任何窗口
+      if (userStopped()) {
+        console.error("[stop] 检测到 remind-stop，停止提醒");
+        shutdown(0);
+        return;
+      }
+      // 关窗 ≠ 放行：只要任务没处理完，过一秒就把它拽回来。
+      // 但同一任务最多重开 5 次、快速闪退最多 3 次；超过就停，绝不无限循环。
+      const quick = Date.now() - lastOpenAt < RAPID_MS;
+      const key = guardKey(state);
+      const budgets = readBudgets();
+      const b = bumpBudget(budgets[key], Date.now(), quick);
+      budgets[key] = b;
+      writeBudgets(budgets);
+      if (shouldStop(b, Date.now())) {
+        stopByGuard(`同一任务已重开 ${b.count} 次（快速闪退 ${b.rapid} 次），停止重开`);
+        return;
+      }
+      reopenCount++;
+      console.error(`[force] 窗口被强行关闭（第 ${reopenCount} 次），重新打开`);
+      clearTimeout(reopenTimer);
+      reopenTimer = setTimeout(() => {
+        if (closing || actionDone || !pageUrl) return;
+        if (userStopped()) {
+          console.error("[stop] 检测到 remind-stop，停止重开");
+          shutdown(0);
+          return;
+        }
+        openBrowser(pageUrl);
+      }, 1200);
+    };
+
+    // 关键：`msedge --app=` 有时只是把请求转给已有实例，启动器自己立刻退出；
+    // 这时窗口其实已经打开。过去直接当「被强行关掉」重开，用户看到的就是闪一下又回来、
+    // 甚至两扇窗叠在一起、尺寸各不一样。等页面心跳确认一次再决定。
+    const pageAlive = () => lastPagePing && Date.now() - lastPagePing < 6000;
+    setTimeout(() => {
+      if (closing || selftest || actionDone) return;
+      // 温和 / 汇总：关掉就是关掉，不重开。页面还活着只是 Edge 启动器先退出了，
+      // 继续等心跳；心跳断了就收工。只有追杀保留强制重开。
+      if (STAGE !== "chase") {
+        if (pageAlive()) {
+          const watch = setInterval(() => {
+            if (closing || selftest || actionDone) { clearInterval(watch); return; }
+            if (!pageAlive()) {
+              clearInterval(watch);
+              shutdown(0);
+            }
+          }, 2000);
+          try { watch.unref(); } catch {}
+          return;
+        }
+        shutdown(0);
+        return;
+      }
+      if (pageAlive()) {
+        console.error("[browser] 启动器退出了，但页面还在心跳，不重开");
+        const watch = setInterval(() => {
+          if (closing || selftest || actionDone) { clearInterval(watch); return; }
+          if (!pageAlive()) {
+            clearInterval(watch);
+            handleClosed();
+          }
+        }, 2000);
+        try { watch.unref(); } catch {}
+        return;
+      }
+      handleClosed();
+    }, 1500);
   });
 }
 
 /* 同一个 --user-data-dir 下，`msedge --app=` 只是把请求转给已有实例，启动器马上退出，
    所以我们手上的 pid 并不是真正的窗口进程 —— 杀它等于没杀，窗口会一层层堆起来。
    这里按 profile 路径反查并结束整个实例，才能真正关掉。 */
+/* 返回当前 profile 下还活着的 msedge 进程；查不到返回 null。
+   启动器退出不代表窗口关了，必须按 profile 再确认。 */
+function profileBrowserPids() {
+  try {
+    const r = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "@(Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | " +
+          "Where-Object { $_.CommandLine -like '*ddl-guard*edge-profile*' } | " +
+          "Select-Object -ExpandProperty ProcessId) -join ' '",
+      ],
+      { encoding: "utf8", timeout: 5000, windowsHide: true }
+    );
+    if (r.error || r.status !== 0) return null;
+    return String(r.stdout || "")
+      .trim()
+      .split(/\s+/)
+      .filter((x) => /^\d+$/.test(x));
+  } catch {
+    return null;
+  }
+}
+
 function killProfileBrowsers() {
   try {
+    // 只杀当前提醒进程自己的 profile。以前按 *edge-profile* 一刀切，
+    // 旧提醒进程重开时会顺手把新窗口也杀掉——表现就是“弹一下立刻没了”。
+    const tag = `edge-profile-v3-${process.pid}`;
     spawnSync(
       "powershell",
       [
@@ -555,7 +756,7 @@ function killProfileBrowsers() {
         "-NonInteractive",
         "-Command",
         "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | " +
-          "Where-Object { $_.CommandLine -like '*ddl-guard*edge-profile*' } | " +
+          `Where-Object { $_.CommandLine -like '*${tag}*' } | ` +
           "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
       ],
       { stdio: "ignore", timeout: 8000, windowsHide: true }
@@ -680,6 +881,22 @@ server = http.createServer(async (req, res) => {
     json(res, { ...w, now: Date.now() });
     return;
   }
+  if (url.pathname === "/close" && req.method === "POST") {
+    // 温和窗口的 X：关了就是关了。由服务端关浏览器，避免 window.close 被浏览器拦住。
+    if (STAGE !== "chase") {
+      res.writeHead(204, { "Cache-Control": "no-store" }).end();
+      shutdown(0);
+      return;
+    }
+    res.writeHead(403).end();
+    return;
+  }
+  if (url.pathname === "/ping") {
+    // 弹窗页面每 1.5 秒报一次活；用来区分「Edge 启动器退出」和「窗口真被关了」
+    lastPagePing = Date.now();
+    res.writeHead(204, { "Cache-Control": "no-store" }).end();
+    return;
+  }
   if (url.pathname === "/state") {
     const why = lockReason();
     json(res, {
@@ -774,6 +991,8 @@ server = http.createServer(async (req, res) => {
     // 只有真的改成功了才收工。失败时留着窗口和接口，
     // 让用户看到后端的原话后还能再点一次（超时兜底仍在下面的 setTimeout 里）。
     if (result.ok) {
+      actionDone = true;
+      clearGuard();
       if (pendingChase.length) handoffToChase(pendingChase);
       setTimeout(() => shutdown(0), 900);
     }
@@ -869,9 +1088,31 @@ server.listen(Number(argOf("--port") || 0), "127.0.0.1", () => {
     return shutdown(0);
   }
 
+  // 紧急停止：ddl-guard/data/remind-stop 存在时，连窗都不开
+  if (!noOpen && userStopped()) {
+    console.log("[stop] 检测到 remind-stop，停止提醒");
+    return shutdown(0);
+  }
+
+  // 上一个进程已经把重开预算用完：这次连窗都不开，直接标记处理，防止 alarm 反复拉起
+  if (!noOpen && budgetBlocked()) {
+    stopByGuard("这个任务的重开预算已用完，不再弹窗");
+    return;
+  }
+
   console.log(`蟑螂已就位：${state.title}`);
   console.log(`地址 ${url}${noOpen ? "（--no-open，没有自动弹窗）" : ""}`);
   if (!noOpen) openBrowser(url);
+
+  // 紧急停止文件出现时，连已经开着的窗口也一起收掉，不用等下一次重开
+  if (!selftest) {
+    setInterval(() => {
+      if (userStopped()) {
+        console.error("[stop] 检测到 remind-stop，关闭当前窗口");
+        shutdown(0);
+      }
+    }, 1000).unref();
+  }
 
   // 最后一小时那条不按 timeoutMs 关：任务没处理，窗口就该一直在（关了也会被拽回来）。
   // 但它必须有尽头 —— 以前是「永远挂着」，结果一条 12:00 截止的任务，弹窗从 11:02

@@ -259,6 +259,8 @@ function mailText(task, sup) {
   const name = sup.name || "监督人";
   // 同上：信里写的「约定时间」也要跟着最新的 due_at 走
   const when = bjText(task.due_at || sup.deadline);
+  const base = envGet("SUPERVISE_BASE").replace(/\/+$/, "");
+  const link = base && sup.token ? `${base}/#t=${encodeURIComponent(sup.token)}` : "";
   return [
     `${name}，你好：`,
     "",
@@ -266,6 +268,7 @@ function mailText(task, sup) {
     "",
     `任务：${task.title}`,
     `约定时间：${when}`,
+    ...(link ? ["", `监督页：${link}`] : []),
     "",
     `用他自己的话说，就是——「你的朋友又鸽了」。`,
     "",

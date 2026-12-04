@@ -105,22 +105,43 @@
 
   function mapTask(t, now) {
     const ms = t.due_at ? Date.parse(t.due_at) : NaN;
+    const parentMs = Number.isFinite(ms) ? ms : null;
     const g = groupOf(ms, now);
     const tv = verbOf(t.title || "");
-    const kidsSrc = (t.kids_src || []).slice().sort((a, b) => {
-      const am = a.due_at ? Date.parse(a.due_at) : Infinity;
-      const bm = b.due_at ? Date.parse(b.due_at) : Infinity;
-      return am - bm;
-    });
+    /** 子任务的时间可能是模型写坏的「今天 08:00」，父任务却在明天：
+        算出来已经过去、父截止还没到，就按整天顺延到下一个同刻。 */
+    const kidDueMs = (k) => {
+      let km = k.due_at ? Date.parse(k.due_at) : NaN;
+      if (!Number.isFinite(km)) {
+        const m = /(\d{1,2})[:：](\d{2})/.exec(String(k.due_at || k.due_text || ""));
+        if (!m) return Infinity;
+        const d = new Date(now);
+        d.setHours(+m[1], +m[2], 0, 0);
+        km = +d;
+      }
+      if (km < now && parentMs && parentMs > now) {
+        let cand = km;
+        for (let i = 0; i < 8; i++) {
+          cand += 86400e3;
+          if (cand >= now) break;
+        }
+        if (cand < parentMs) km = cand;
+      }
+      return km;
+    };
+    const kidsSrc = (t.kids_src || []).slice().sort((a, b) => kidDueMs(a) - kidDueMs(b));
     const kids = kidsSrc.length
-      ? kidsSrc.map((k) => ({
-          t: k.title,
-          at: k.due_at ? hm(new Date(k.due_at)) : "—",
-          done: k.status === "done" ? 1 : 0,
-          uid: k.id,
-          dueMs: k.due_at ? Date.parse(k.due_at) : null,
-          remindPlan: Array.isArray(k.remind_plan) ? k.remind_plan : [],
-        }))
+      ? kidsSrc.map((k) => {
+          const km = kidDueMs(k);
+          return {
+            t: k.title,
+            at: Number.isFinite(km) ? hm(new Date(km)) : "—",
+            done: k.status === "done" ? 1 : 0,
+            uid: k.id,
+            dueMs: Number.isFinite(km) ? km : null,
+            remindPlan: Array.isArray(k.remind_plan) ? k.remind_plan : [],
+          };
+        })
       : undefined;
 
     return {
@@ -165,8 +186,8 @@
     const mapped = top
       .map((t) => mapTask({ ...t, kids_src: byParent.get(t.id) || [] }, NOW))
       .sort((a, b) => {
-        const am = a.g === "none" ? Infinity : dueOf(a);
-        const bm = b.g === "none" ? Infinity : dueOf(b);
+        const am = a.g === "none" ? Infinity : Number.isFinite(a.dueMs) ? a.dueMs : dueOf(a);
+        const bm = b.g === "none" ? Infinity : Number.isFinite(b.dueMs) ? b.dueMs : dueOf(b);
         return am - bm;
       });
 
@@ -219,7 +240,7 @@
           ? `今天 ${hm(new Date(ms))}`
           : `${new Date(ms).getMonth() + 1}/${pad2(new Date(ms).getDate())} ${hm(new Date(ms))}`
         : "没有完成时间记录";
-      DONELIST.push([t.title, w, num(t.id)]);
+      DONELIST.push([t.title, w, t.extra ? null : num(t.id)]);
     }
     DONE_STATS.n = list.length;
     // 今天完成了几件：右栏进度条的绿段靠它，否则永远是 0%
@@ -264,6 +285,19 @@
         S.digestAt = st.digestAt;
         if (typeof paintDigestSetting === "function") paintDigestSetting();
       }
+      if (st && typeof st.autoRemind === "boolean") S.autoRemind = st.autoRemind;
+      if (st && Array.isArray(st.autoTiers) && st.autoTiers.length) S.autoTiers = st.autoTiers;
+      if (typeof paintAutoSetting === "function") paintAutoSetting();
+    } catch {}
+    // 勿扰是后端状态（dnd.json）；刷新页面/换设备都要把开关和结束时刻读回来
+    try {
+      const d = await get("/api/dnd");
+      S.dnd = !!d.on;
+      S.dndUntil = d.on ? Date.parse(d.until) || 0 : 0;
+      if (d.minutes) S.dndFor = Number(d.minutes) || S.dndFor;
+      if (typeof paintDndButton === "function") paintDndButton();
+      if (typeof paintDndSetting === "function") paintDndSetting();
+      if (typeof paintDigestSetting === "function") paintDigestSetting();
     } catch {}
     S.health = "ok";
     S.done.clear();
@@ -273,12 +307,20 @@
     try {
       const tr = await get("/api/trash");
       for (const r of tr.tasks || []) {
-        const at = Date.parse(r.updated_at || r.deleted_at || "");
+        const at = Date.parse(r.deleted_at || r.updated_at || "");
         S.trash.push({
-          t: { id: num(r.id), uid: r.id, title: r.title || "（没有标题）" },
-          at: isFinite(at) ? at : Date.now(),
+          t: {
+            id: r.kind === "keep" ? r.id : num(r.id),
+            uid: r.id,
+            title: r.title || "（没有标题）",
+          },
+          kind: r.kind || "task",
+          keepId: r.keep_id || null,
+          at: Number.isFinite(at) ? at : 0,
         });
       }
+      // 回收站按删除时间倒序：最近删的排最前
+      S.trash.sort((a, b) => b.at - a.at);
     } catch {}
     S.sup.clear();
     PENDING.length = 0;
@@ -293,7 +335,7 @@
           title: r.title || "（没有标题）",
           src: r.src || "完成时补记",
           due: r.due || "",
-          doneAt: "刚刚",
+          doneAt: r.doneAt || "刚刚",
           waited: Number(r.waited) || 0,
           state: r.state || "wait",
           to: r.to || "",
@@ -736,12 +778,34 @@
     };
 
     delKeep = async function (id) {
+      const btn = document.querySelector(`[data-keep-del="${String(id).replace(/"/g, "")}"]`);
+      if (btn && btn.dataset.armed !== "1") {
+        btn.dataset.armed = "1";
+        btn.textContent = "再点一次确认";
+        clearTimeout(btn._armTimer);
+        btn._armTimer = setTimeout(() => {
+          if (!btn.isConnected) return;
+          btn.dataset.armed = "";
+          btn.textContent = "删掉";
+        }, 4000);
+        return;
+      }
+      if (!btn && !window.confirm("删掉这条备忘？会移入回收站，可以恢复。")) return;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "删除中…";
+      }
       try {
         await post("/api/keep", { del: String(id) });
         await reload();
-        toast("已删掉这条记录");
+        toast("已移入回收站，30 天内可以恢复");
       } catch (e) {
-        toast(e.message);
+        if (btn) {
+          btn.disabled = false;
+          btn.dataset.armed = "";
+          btn.textContent = "删掉";
+        }
+        toast("没删掉：" + e.message);
       }
     };
 
@@ -789,7 +853,14 @@
     const _cfSetState = cfSetState;
     cfSetState = function (id, state, msg) {
       _cfSetState(id, state, msg);
-      post("/api/conf", { id, state }).catch((e) => toast("状态没保存：" + e.message));
+      // 对方确认后服务端会往「已完成」补一条本地完成记录；重拉一次才看得到
+      post("/api/conf", { id, state })
+        .then(() => reload())
+        .catch((e) => toast("状态没保存：" + e.message));
+    };
+    persistConfState = async function (id, state) {
+      await post("/api/conf", { id, state });
+      await reload();
     };
     let cfSaveTimer = null;
     document.addEventListener("input", (e) => {
@@ -830,9 +901,6 @@
     (e) => {
       const t = e.target.closest ? e.target : null;
       if (!t) return;
-      if (t.closest("#dndBtn")) {
-        post("/api/dnd", S.dnd ? { off: true } : { minutes: Math.round((+S.dndFor || 3) * 60) }).catch((err) => toast(err.message));
-      }
       const tick = t.closest("[data-tick]");
       if (tick) {
         e.preventDefault();
@@ -902,7 +970,15 @@
         if (rs) {
           e.preventDefault();
           e.stopPropagation();
-          const u = uuidOf(rs.dataset.restore);
+          const rid = String(rs.dataset.restore || "");
+          if (rid.startsWith("keep:")) {
+            post("/api/keep", { restore: rid.slice(5) })
+              .then(() => reload())
+              .then(() => toast("已恢复，回到备忘"))
+              .catch((err) => toast("恢复失败：" + err.message));
+            return;
+          }
+          const u = uuidOf(rid);
           if (!u) return toast("这条还没落库");
           post("/api/action", { id: u, type: "restore" })
             .then(() => reload())
@@ -961,6 +1037,18 @@
     },
     true
   );
+
+  // 剪贴板 worker 在后台即时建任务：页面每 5 秒轻量刷新一次，复制后几秒内就能看到。
+  // 用户正在输入、或开着弹层/详情抽屉时跳过，避免把正在编辑的内容刷掉。
+  setInterval(() => {
+    try {
+      if (document.hidden) return;
+      if (document.querySelector(".modal.on, #drawer.on")) return;
+      const ae = document.activeElement;
+      if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+      reload().catch(() => {});
+    } catch {}
+  }, 5000);
 
   window.addEventListener("load", () => {
     try {

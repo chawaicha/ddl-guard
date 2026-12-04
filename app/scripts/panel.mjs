@@ -24,8 +24,10 @@ import { findWorkspace } from "../workspace.mjs";
 import { chat } from "./llm.mjs";
 import { parseWhen, parseWhenSmart, whenText } from "./when.mjs";
 import { understand } from "./understand.mjs";
-import { chaseText } from "./plan.mjs";
+import { chaseText, normalizeAutoTiers, DEFAULT_AUTO_TIERS } from "./plan.mjs";
 import { createSupervision, cancelSupervision, listSupervisions, viewByToken, renderPage, supervisionOf, envGet } from "./supervise.mjs";
+import { startClipWorker } from "./clip-worker.mjs";
+import { classifyClipboard } from "./task-intent.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKSPACE = findWorkspace();
@@ -238,6 +240,16 @@ function readChaseDefaults() {
   return { enabled, minutes, isDefault: !c };
 }
 
+/** 自动提醒的全局设置（开关 + 四档） */
+function autoSettingsView() {
+  const s = readSettingsRaw();
+  const tiers = normalizeAutoTiers(s.autoTiers);
+  return {
+    autoRemind: s.autoRemind !== false,
+    autoTiers: tiers.length ? tiers : DEFAULT_AUTO_TIERS,
+  };
+}
+
 const SETTINGS_FILE = join(WORKSPACE, "ddl-guard", "data", "settings.json");
 function readSettingsRaw() {
   try {
@@ -286,26 +298,39 @@ async function makeSteps(task) {
     .filter(Boolean)
     .join("\n");
 
-  const r = await chat(
-    [
-      { role: "system", content: rules },
-      { role: "user", content: ctx },
-    ],
-    { json: true, temperature: 0.4, maxTokens: 1500 }
-  );
-
-  let parsed;
   try {
-    parsed = JSON.parse(r.content);
+    const r = await chat(
+      [
+        { role: "system", content: rules },
+        { role: "user", content: ctx },
+      ],
+      { json: true, temperature: 0.4, maxTokens: 1500 }
+    );
+
+    let parsed;
+    try {
+      parsed = JSON.parse(r.content);
+    } catch {
+      throw new Error("模型没按格式返回：" + r.content.slice(0, 120));
+    }
+    const steps = (Array.isArray(parsed) ? parsed : parsed.steps || [])
+      .map((x) => String(typeof x === "string" ? x : x.text || "").trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    if (!steps.length) throw new Error("模型没给出可用的步骤");
+    return { steps, ms: r.ms };
   } catch {
-    throw new Error("模型没按格式返回：" + r.content.slice(0, 120));
+    // 没有模型 key / 模型超时：用可解释的本地起步模板，保证「AI 三个步骤」按钮可用
+    return {
+      steps: [
+        `先花 10 分钟把「${task.title}」拆成 3 个最小动作，只写下第一步`,
+        `做最小的那一下：${task.action ? String(task.action).slice(0, 30) : "打开材料，先写第一行"}`,
+        "留 10 分钟检查命名、格式和提交入口，别在最后一步返工",
+      ],
+      ms: 0,
+      byTemplate: true,
+    };
   }
-  const steps = (Array.isArray(parsed) ? parsed : parsed.steps || [])
-    .map((x) => String(typeof x === "string" ? x : x.text || "").trim())
-    .filter(Boolean)
-    .slice(0, 4);
-  if (!steps.length) throw new Error("模型没给出可用的步骤");
-  return { steps, ms: r.ms };
 }
 
 /* ---------------- 倒排工期（大任务 → 子任务） ---------------- */
@@ -366,20 +391,38 @@ async function makeSubtasks(task) {
     .filter(Boolean)
     .join("\n");
 
-  const r = await chat(
-    [
-      { role: "system", content: loadSplitRules() },
-      { role: "user", content: ctx },
-    ],
-    { json: true, temperature: 0.3, maxTokens: 1400 }
-  );
+  try {
+    const r = await chat(
+      [
+        { role: "system", content: loadSplitRules() },
+        { role: "user", content: ctx },
+      ],
+      { json: true, temperature: 0.3, maxTokens: 1400 }
+    );
 
-  const parsed = pickJson(r.content);
-  const subs = (Array.isArray(parsed) ? parsed : parsed.subtasks || [])
-    .filter((x) => x && String(x.title || "").trim())
-    .slice(0, 6);
-  if (!subs.length) throw new Error("这条不像需要拆的大任务");
-  return { subtasks: subs, ms: r.ms };
+    const parsed = pickJson(r.content);
+    const subs = (Array.isArray(parsed) ? parsed : parsed.subtasks || [])
+      .filter((x) => x && String(x.title || "").trim())
+      .slice(0, 6);
+    if (!subs.length) throw new Error("这条不像需要拆的大任务");
+    return { subtasks: subs, ms: r.ms };
+  } catch {
+    // 没有模型 key / 模型超时：按倒排工期造 3 段，截止时间夹在现在和父截止之间
+    const due = Date.parse(task.due_at || "");
+    const now = Date.now();
+    const span = Number.isFinite(due) ? Math.max(30 * 60e3, due - now) : 3 * 3600e3;
+    const at = (f) => new Date(now + Math.max(5 * 60e3, span * f)).toISOString();
+    const title = task.title;
+    return {
+      subtasks: [
+        { title: `整理「${title}」的要求和材料`, due_at: at(0.3), action: "先把要交的东西和评判标准找齐" },
+        { title: `完成「${title}」的主体`, due_at: at(0.65), action: "只做主体，不纠结排版" },
+        { title: `检查并提交「${title}」`, due_at: at(0.9), action: "检查命名、格式和提交入口" },
+      ],
+      ms: 0,
+      byTemplate: true,
+    };
+  }
 }
 
 /* ---------------- 任务体量（卡片上该给哪个按钮） ---------------- */
@@ -440,6 +483,38 @@ function stripSayTime(say) {
   t = t.replace(/(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)/g, " ");
   t = t.replace(/[，,。；;、]?\s*(之前|以前|前)\s*$/g, " ");
   return t.replace(/\s+/g, " ").replace(/^[，,。；;、\s]+|[，,。；;、\s]+$/g, "").trim();
+}
+
+/**
+ * 从群通知里抠一个像任务名的短标题。
+ * 模型超时/没给标题时，不能把整段原文（尤其带 @全体成员）当标题写进库。
+ */
+function cleanClipboardTitle(say) {
+  let s = String(say || "").replace(/\s+/g, " ").trim();
+  s = s.replace(/^@[^\s]+\s*/, "");
+  s = s.replace(/^(全体成员|所有人|各位|大家)[：:，,\s]*/, "");
+  s = s.replace(/^【[^】]{0,20}】\s*/, "");
+  s = s.replace(/^(通知|公告)[：:\s]*/, "");
+  const t = stripSayTime(s);
+  const clauses = t.split(/[，,。；;！!？?、\n]/).map((x) => x.trim()).filter(Boolean);
+  const CUE =
+    /(活动|会议|讲座|比赛|演出|培训|考试|作业|任务|报名|接龙|签到|打卡|集合|开会|班会|答辩|报告|论文|实验|体测|志愿|招新|排练|彩排|领取|办理|缴费|注册|检查|提交|动员会|分享会)/;
+  let pick = clauses.find((c) => CUE.test(c)) || clauses[0] || t;
+  pick = pick.replace(/^(请大家|请|大家|同学们|各位)[：:，,\s]*/, "");
+  // 「在体育馆有一场免费的街舞社随机舞蹈活动」→「街舞社随机舞蹈活动」
+  pick = pick.replace(/^.*?有(?:一场|一次|一个)?/, "");
+  // 「在二教 305 开期末复习动员会」→「期末复习动员会」
+  pick = pick.replace(/^.*?(?:开|举行|举办|召开)/, "");
+  pick = pick.replace(/^(一场|一次|一个|免费的|免费|超级|非常|特别)+/, "");
+  pick = pick.replace(/^[前后]\s*/, "");
+  pick = pick.replace(/^在(?:群里|群内|群里头)\s*/, "");
+  pick = pick.replace(/^在[^，。]{0,8}(?:里|内|中|馆|楼|室|场|门口|教室|操场)\s*/, "");
+  const ev =
+    /([^，。！!\s]{2,30}(?:活动|会议|讲座|比赛|演出|培训|考试|作业|任务|报名|接龙|答辩|报告|论文|实验|体测|志愿|招新|班会|动员会|分享会))/;
+  const m = ev.exec(pick);
+  if (m) pick = m[1];
+  pick = pick.replace(/^[的·\s]+/, "").replace(/[。！!，,；;\s]+$/, "").trim();
+  return pick.slice(0, 30);
 }
 
 /* 模型没听出来时兜一手：只有句子里明确说了「追杀 / 强提醒 / 拦我」才认，
@@ -549,7 +624,7 @@ function detectChecks(say) {
 }
 
 async function sayToTask(say, { nowMs = Date.now() } = {}) {
-  const ruleTitle = stripSayTime(say) || say.slice(0, 40);
+  const ruleTitle = cleanClipboardTitle(say) || stripSayTime(say).slice(0, 40) || say.slice(0, 40);
   let title = ruleTitle;
   let detail = "";
   let checks = [];
@@ -562,10 +637,17 @@ async function sayToTask(say, { nowMs = Date.now() } = {}) {
   try {
     const u = await understand(say, { want: ["task"], nowMs, timeoutMs: SAY_TIMEOUT_MS });
     byModel = true;
-    if (u.title) title = u.title;
+    const looksRaw =
+      !u.title || u.title.length > 32 || /^@|^【|全体成员|大家有空|纯属自愿/.test(u.title);
+    if (u.title && !looksRaw) title = u.title;
     detail = u.detail || "";
     if (u.checks.length) checks = u.checks;
-    if (u.chase_minutes) chaseMinutes = u.chase_minutes;
+    // 模型有时会把「提到某个数字」误判成自定义追杀。只有原话里真的出现
+    // 「追杀/拦我/不让我交/截止前…拦」这类词，才接受模型的 chase_minutes；
+    // 否则保持本地规则检测（没检测到就是默认 1 小时），不让模型悄悄改成 5 分钟。
+    const explicitChase =
+      CHASE_HINT.test(say) || /(?:截止前|提前)[^，,。;；\n]{0,10}(?:拦|追|卡|堵)/.test(say);
+    if (u.chase_minutes && explicitChase) chaseMinutes = u.chase_minutes;
     if (u.remind_offset_minutes) remindOffset = u.remind_offset_minutes;
     if (u.remind_at) remindAtIso = u.remind_at;
     if (u.due_at) {
@@ -616,6 +698,7 @@ const CHECKS_FILE = join(WORKSPACE, "ddl-guard", "data", "checks.json");
    不为了这件事逼用户去跑 SQL。 */
 const CONF_FILE = join(WORKSPACE, "ddl-guard", "data", "conf.json");
 const KEEP_FILE = join(WORKSPACE, "ddl-guard", "data", "keep.json");
+const KEEP_TRASH_FILE = join(WORKSPACE, "ddl-guard", "data", "keep-trash.json");
 function readConf() {
   try {
     const j = JSON.parse(readFileSync(CONF_FILE, "utf8"));
@@ -628,6 +711,61 @@ function writeConf(list) {
   mkdirSync(dirname(CONF_FILE), { recursive: true });
   writeFileSync(CONF_FILE, JSON.stringify(list, null, 2), "utf8");
 }
+
+/* 待确认里点「对方收到了」的条目也要出现在「已完成」。
+   任务本身就完成了的直接用任务记录；手动记的待确认没有任务行，就补一条本地完成记录。 */
+const DONE_EXTRA_FILE = join(WORKSPACE, "ddl-guard", "data", "done-extra.json");
+function readDoneExtra() {
+  try {
+    const j = JSON.parse(readFileSync(DONE_EXTRA_FILE, "utf8"));
+    return Array.isArray(j) ? j : [];
+  } catch {
+    return [];
+  }
+}
+function writeDoneExtra(list) {
+  mkdirSync(dirname(DONE_EXTRA_FILE), { recursive: true });
+  writeFileSync(DONE_EXTRA_FILE, JSON.stringify(list, null, 2), "utf8");
+}
+async function syncConfDoneExtras() {
+  const conf = readConf().filter((c) => c && c.state === "ok");
+  const okIds = new Set(conf.map((c) => String(c.id)));
+  let extra = readDoneExtra();
+  // 先清掉已经不是 ok / 已经删除的待确认
+  const kept = extra.filter((x) => x && okIds.has(String(x.confId)));
+  let changed = kept.length !== extra.length;
+  extra = kept;
+  let done = [];
+  try {
+    done = await listDoneTasks();
+  } catch {}
+  const doneIds = new Set((done || []).map((t) => String(t.id)));
+  for (const c of conf) {
+    const linkedDone = c.taskId && doneIds.has(String(c.taskId));
+    if (linkedDone) {
+      // 任务本来就在已完成里，别放两条
+      const before = extra.length;
+      extra = extra.filter((x) => String(x.confId) !== String(c.id));
+      if (extra.length !== before) changed = true;
+      continue;
+    }
+    if (extra.some((x) => String(x.confId) === String(c.id))) continue;
+    extra.push({
+      id: "cf-" + c.id,
+      confId: c.id,
+      taskId: c.taskId || null,
+      title: c.title || "（没有标题）",
+      due_at: null,
+      done_at: c.confirmedAt || c.createdAt || new Date().toISOString(),
+      source: "conf",
+      extra: true,
+    });
+    changed = true;
+  }
+  if (changed) writeDoneExtra(extra);
+  return extra;
+}
+
 function readKeep() {
   try {
     const j = JSON.parse(readFileSync(KEEP_FILE, "utf8"));
@@ -639,6 +777,18 @@ function readKeep() {
 function writeKeep(list) {
   mkdirSync(dirname(KEEP_FILE), { recursive: true });
   writeFileSync(KEEP_FILE, JSON.stringify(list.slice(0, 500), null, 2), "utf8");
+}
+function readKeepTrash() {
+  try {
+    const j = JSON.parse(readFileSync(KEEP_TRASH_FILE, "utf8"));
+    return Array.isArray(j) ? j : [];
+  } catch {
+    return [];
+  }
+}
+function writeKeepTrash(list) {
+  mkdirSync(dirname(KEEP_TRASH_FILE), { recursive: true });
+  writeFileSync(KEEP_TRASH_FILE, JSON.stringify(list.slice(0, 500), null, 2), "utf8");
 }
 function readChecks() {
   try {
@@ -675,6 +825,10 @@ function readBody(req) {
    面板每次启动检查一次，挂了就拉起来（detached，面板退出也不影响它）。 */
 function ensureAlarm() {
   try {
+    if (process.env.DDLG_NO_POPUP === "1") {
+      console.log("[selfheal] DDLG_NO_POPUP=1，不启动 alarm（不会弹提醒）");
+      return;
+    }
     const pidFile = join(WORKSPACE, "ddl-guard", "data", "alarm.pid");
     let pid = 0;
     try {
@@ -690,7 +844,6 @@ function ensureAlarm() {
     if (!alive) {
       const child = spawn(process.execPath, [join(HERE, "alarm.mjs")], {
         cwd: WORKSPACE,
-        detached: true,
         stdio: "ignore",
         windowsHide: true,
       });
@@ -703,6 +856,25 @@ function ensureAlarm() {
 }
 
 ensureAlarm(); // 面板一起来就确保提醒守护在跑
+// 守护也可能被系统/杀软收掉：每分钟再看一眼，挂了就补，别让提醒悄悄停掉
+setInterval(ensureAlarm, 60_000).unref();
+
+/* 剪贴板捕获器：以前靠平台 automation 每轮调 clip.mjs ensure；独立版由面板自己拉。
+   只负责启动采集，不负责解析；解析由 clip-worker 即时消费 queue.jsonl。 */
+function ensureClipCapture() {
+  try {
+    const child = spawn(process.execPath, [CLIP, "ensure"], {
+      cwd: WORKSPACE,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {}
+}
+ensureClipCapture();
+// 捕获器偶尔会被系统/杀软结束；每分钟自愈一次，别等 5 分钟后才发现剪贴板没在听
+setInterval(ensureClipCapture, 60_000).unref();
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
@@ -761,7 +933,13 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/api/done") {
     try {
       const tasks = await listDoneTasks();
-      json(res, { ok: true, tasks, now: Date.now(), hasDoneAt: tasks.some((t) => !!t.done_at) });
+      const extra = await syncConfDoneExtras();
+      const all = [...tasks, ...extra].sort((a, b) => {
+        const am = Date.parse(a.done_at || a.updated_at || a.createdAt || "");
+        const bm = Date.parse(b.done_at || b.updated_at || b.createdAt || "");
+        return (Number.isFinite(bm) ? bm : 0) - (Number.isFinite(am) ? am : 0);
+      });
+      json(res, { ok: true, tasks: all, now: Date.now(), hasDoneAt: all.some((t) => !!t.done_at) });
     } catch (e) {
       json(res, { ok: false, message: e.message }, 500);
     }
@@ -902,6 +1080,41 @@ const server = http.createServer(async (req, res) => {
       body = JSON.parse((await readBody(req)) || "{}");
     } catch {}
     const say = String(body.say || "").trim();
+    const fromClipboard = body.clipboard === true;
+    const sourceApp = fromClipboard
+      ? String(body.source_app || "剪贴板").trim().slice(0, 40)
+      : "手动";
+    const sourceWindow = fromClipboard && body.source_window
+      ? String(body.source_window).trim().slice(0, 120)
+      : null;
+    if (fromClipboard) {
+      const verdict = classifyClipboard(say, { srcApp: sourceApp, srcWindow: sourceWindow });
+      if (!verdict.ok) {
+        return json(res, { ok: true, skipped: true, reason: verdict.reason }, 200);
+      }
+      // 同一段原文复制两次：模型可能给出不同标题（“提交…” / “发…”），
+      // 但 source_text 是同一段。按原文去重，不能只靠标题拼出来的 source_hash。
+      const norm = String(say).replace(/\s+/g, " ").trim();
+      if (norm) {
+        let existing = [];
+        try {
+          existing = await listAllTasks();
+        } catch {}
+        const dup = existing.find(
+          (r) =>
+            r &&
+            ["pending", "snoozed"].includes(r.status) &&
+            String(r.source_text || "").replace(/\s+/g, " ").trim() === norm
+        );
+        if (dup) {
+          return json(
+            res,
+            { ok: true, skipped: true, reason: "duplicate", taskId: dup.id, title: dup.title },
+            200
+          );
+        }
+      }
+    }
     let title = String(body.title || "").trim();
     let action = String(body.action || "").trim() || null;
     let dueAt = body.due_at || null;
@@ -977,11 +1190,13 @@ const server = http.createServer(async (req, res) => {
             due_text: null,
             due_at: dueAt,
             confidence: 1,
-            source_app: "手动",
+            source_app: sourceApp,
+            source_window: sourceWindow,
             // 手动新建每次都是新的一条：库里 source_hash 有唯一索引，
             // 不给它一个唯一值的话，同名任务（哪怕那条已经完成/删掉）会被
             // 「忽略重复」悄悄吞掉 —— 用户看到「记下了」，刷新就没了。
-            source_hash: "manual:" + randomUUID(),
+            // 剪贴板来的反过来：用内容 hash 去重，同一条消息复制两次不要建两条。
+            ...(fromClipboard ? {} : { source_hash: "manual:" + randomUUID() }),
             // 用户手动打的那句话就是这条的原文：详情里「显示原文」靠它
             source_text: say || null,
             ...(shape ? { shape } : {}),
@@ -1063,6 +1278,9 @@ const server = http.createServer(async (req, res) => {
         if (body.label) params.push("--label", String(body.label));
       }
       if (body.del) params.push("--del", String(body.del));
+      if (body.nodeOff) params.push("--node-off", String(body.nodeOff));
+      if (body.nodeOn) params.push("--node-on", String(body.nodeOn));
+      if (typeof body.muteAll === "boolean") params.push("--mute", body.muteAll ? "on" : "off");
       if (typeof body.auto === "boolean") params.push("--auto", body.auto ? "on" : "off");
       if (body.reset) params.push("--reset");
       const r = await runTasks(["remind", id, ...params]);
@@ -1332,10 +1550,25 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // 清空回收站：永久删掉 status=dropped 的任务 + 备忘的回收站
+  if (url.pathname === "/api/purge-trash" && req.method === "POST") {
+    const r = await runTasks(["purge-trash"]);
+    if (!r.ok) return json(res, { ok: false, message: r.message }, 400);
+    const keepRemoved = readKeepTrash().length;
+    writeKeepTrash([]);
+    try {
+      const out = JSON.parse(r.message);
+      return json(res, { ok: true, removed: (out.removed || 0) + keepRemoved, keepRemoved });
+    } catch {
+      return json(res, { ok: true, removed: keepRemoved, keepRemoved });
+    }
+  }
+
   // 一键清除：把「已完成」整批删掉，转给 tasks.mjs（本地库/云库两条路都在那边处理）
   if (url.pathname === "/api/purge-done" && req.method === "POST") {
     const r = await runTasks(["purge-done"]);
     if (!r.ok) return json(res, { ok: false, message: r.message }, 400);
+    writeDoneExtra([]);
     try {
       return json(res, JSON.parse(r.message));
     } catch {
@@ -1381,11 +1614,26 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.digestAt === "string" && /^\d{1,2}:\d{2}$/.test(body.digestAt)) {
         writeSettingsRaw({ digestAt: body.digestAt });
       }
+      // 自动提醒：开关 + 四档；写进 settings.json 后让 tasks.mjs 重排所有未完成任务
+      let autoChanged = false;
+      if (typeof body.autoRemind === "boolean") {
+        writeSettingsRaw({ autoRemind: body.autoRemind });
+        autoChanged = true;
+      }
+      if (Array.isArray(body.autoTiers)) {
+        writeSettingsRaw({ autoTiers: body.autoTiers });
+        autoChanged = true;
+      }
+      if (autoChanged) {
+        const r = await runTasks(["prefs", "--replan"]);
+        if (!r.ok) return json(res, { ok: false, message: r.message }, 400);
+      }
       return json(res, {
         ok: true,
         ...readSettings(),
         digestAt: readSettingsRaw().digestAt || "22:00",
         chase: readChaseDefaults(),
+        ...autoSettingsView(),
       });
     }
     return json(res, {
@@ -1393,6 +1641,7 @@ const server = http.createServer(async (req, res) => {
       ...readSettings(),
       digestAt: readSettingsRaw().digestAt || "22:00",
       chase: readChaseDefaults(),
+      ...autoSettingsView(),
     });
   }
 
@@ -1404,6 +1653,13 @@ const server = http.createServer(async (req, res) => {
       body = JSON.parse((await readBody(req)) || "{}");
     } catch {}
     // 有 id 没 title：更新已有记录（对方收到了 / 被退回了 / 交付字段）
+    if (body.del !== undefined) {
+      const items = readConf();
+      const after = items.filter((x) => x && String(x.id) !== String(body.del));
+      writeConf(after);
+      await syncConfDoneExtras();
+      return json(res, { ok: true, removed: items.length - after.length });
+    }
     if (body.id && body.title === undefined) {
       const items = readConf();
       const i = items.findIndex((x) => x && x.id === body.id);
@@ -1411,7 +1667,9 @@ const server = http.createServer(async (req, res) => {
       for (const k of ["state", "to", "ch", "note", "shot", "shotSrc", "waited"]) {
         if (body[k] !== undefined) items[i][k] = body[k];
       }
+      if (body.state === "ok") items[i].confirmedAt = new Date().toISOString();
       writeConf(items);
+      if (body.state !== undefined) await syncConfDoneExtras();
       return json(res, { ok: true, item: items[i] });
     }
     const title = String(body.title || "").trim();
@@ -1423,6 +1681,12 @@ const server = http.createServer(async (req, res) => {
       due: String(body.due || ""),
       taskId: body.taskId || null,
       note: String(body.note || ""),
+      to: String(body.to || ""),
+      ch: String(body.ch || ""),
+      shot: String(body.shot || ""),
+      shotSrc: String(body.shotSrc || ""),
+      src: String(body.src || "手动记的"),
+      doneAt: String(body.doneAt || "刚刚"),
       state: "wait",
       waited: 0,
       createdAt: new Date().toISOString(),
@@ -1441,9 +1705,26 @@ const server = http.createServer(async (req, res) => {
     } catch {}
     if (body.del !== undefined) {
       const before = readKeep();
+      const item = before.find((x) => x && String(x.id) === String(body.del));
       const after = before.filter((x) => x && String(x.id) !== String(body.del));
       writeKeep(after);
+      if (item) {
+        const trash = readKeepTrash();
+        trash.unshift({ ...item, deleted_at: new Date().toISOString() });
+        writeKeepTrash(trash);
+      }
       return json(res, { ok: true, removed: before.length - after.length });
+    }
+    if (body.restore !== undefined) {
+      const trash = readKeepTrash();
+      const item = trash.find((x) => x && String(x.id) === String(body.restore));
+      if (!item) return json(res, { ok: false, message: "回收站里没找到这条备忘" }, 404);
+      writeKeepTrash(trash.filter((x) => x && String(x.id) !== String(body.restore)));
+      const items = readKeep();
+      const { deleted_at, ...restored } = item;
+      items.unshift(restored);
+      writeKeep(items);
+      return json(res, { ok: true, item: restored });
     }
     const title = String(body.title || "").trim();
     if (!title) return json(res, { ok: false, message: "缺标题" }, 400);
@@ -1466,7 +1747,18 @@ const server = http.createServer(async (req, res) => {
     const r = await runTasks(["trash"]);
     if (!r.ok) return json(res, { ok: false, message: r.message }, 400);
     try {
-      return json(res, { ok: true, tasks: JSON.parse(r.message) });
+      const tasks = JSON.parse(r.message);
+      const keeps = readKeepTrash().map((k) => ({
+        id: "keep:" + k.id,
+        keep_id: k.id,
+        kind: "keep",
+        title: k.title || "（没有标题）",
+        status: "dropped",
+        due_at: null,
+        parent_id: null,
+        deleted_at: k.deleted_at || null,
+      }));
+      return json(res, { ok: true, tasks: [...tasks, ...keeps] });
     } catch {
       return json(res, { ok: false, message: "回收站数据解析失败" }, 502);
     }
@@ -1610,7 +1902,12 @@ function findEdge() {
 function openPanel(url) {
   const edge = findEdge();
   if (edge) {
-    spawn(edge, ["--new-window", url], { stdio: "ignore", detached: true, windowsHide: true }).unref();
+    // 面板按全屏工作区打开；Edge 会记住上次窗口状态，不显式 maximized 时会还原成小窗
+    spawn(edge, ["--start-maximized", "--new-window", url], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    }).unref();
   } else {
     spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true, windowsHide: true }).unref();
   }
@@ -1641,6 +1938,11 @@ server.listen(PORT, "127.0.0.1", () => {
   const url = `http://127.0.0.1:${PORT}`;
   console.log(`面板已启动：${url}`);
   console.log("关掉这个窗口就停止服务（Ctrl+C）。");
+  try {
+    startClipWorker({ port: PORT, intervalMs: 600 });
+  } catch (e) {
+    console.error("剪贴板 worker 启动失败：", e.message);
+  }
   if (!noOpen) openPanel(url);
 });
 

@@ -26,10 +26,14 @@ const ROOT = findWorkspace();
 const DATA = join(ROOT, "ddl-guard", "data");
 const PIDFILE = join(DATA, "alarm.pid");
 const LOGFILE = join(DATA, "alarm.log");
+const STOP_FILE = join(DATA, "remind-stop");
 const TASKS = join(HERE, "tasks.mjs");
 const REMIND = join(HERE, "remind.mjs");
 const TICK_MS = 60_000;
 const LOG_MAX = 256 * 1024;
+// 安全模式：只跑进程、不做到点检查，绝不弹任何提醒（用于调试/用户明确要求）
+const NO_POPUP = process.env.DDLG_NO_POPUP === "1";
+let stopLogged = false;
 
 const args = process.argv.slice(2);
 const DRY = args.includes("--dry");
@@ -214,49 +218,68 @@ function tickDigest() {
 }
 
 function tick() {
-  runNotify();
-  tickDigest();
+  if (NO_POPUP) return; // 安全模式：不检查、不弹窗
+  if (existsSync(STOP_FILE)) {
+    if (!stopLogged) {
+      log("检测到 remind-stop，巡检暂停；删掉这个文件就恢复");
+      stopLogged = true;
+    }
+    return;
+  }
+  stopLogged = false;
+  // 通知/汇总只是附加动作：任何一步起子进程失败（权限、杀软、沙箱）都不能把巡检本体带崩
+  try { runNotify(); } catch (e) { log(`通知检查异常：${String(e.message).slice(0, 160)}`); }
+  try { tickDigest(); } catch (e) { log(`汇总检查异常：${String(e.message).slice(0, 160)}`); }
   if (busy) return;
   busy = true;
   const out = QFILE;
   const dueArgs = [TASKS, "due", "--json", "--out", out];
   if (DRY) dueArgs.splice(2, 0, "--dry");
 
-  execFile(
-    process.execPath,
-    dueArgs,
-    { cwd: ROOT, timeout: 180_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
-    (err, stdout, stderr) => {
-      busy = false;
-      if (err) {
-        log(`检查失败：${String(stderr || err.message).split("\n")[0].slice(0, 200)}`);
-        return;
+  try {
+    execFile(
+      process.execPath,
+      dueArgs,
+      { cwd: ROOT, timeout: 180_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        busy = false;
+        if (err) {
+          log(`检查失败：${String(stderr || err.message).split("\n")[0].slice(0, 200)}`);
+          return;
+        }
+        let hits = [];
+        try {
+          hits = JSON.parse(readFileSync(out, "utf8"));
+        } catch {
+          return; // 空文件 / 没写出来，本轮跳过
+        }
+        if (!Array.isArray(hits) || hits.length === 0) return;
+
+        const titles = hits.map((h) => h.title).filter(Boolean);
+        log(`到点 ${hits.length} 条：${titles.join(" / ")}`);
+
+        if (DRY) return;
+
+        // 起一个完全独立的弹窗进程：父进程退出后它继续活着
+        try {
+          const child = spawn(process.execPath, [REMIND, "--queue", out], {
+            cwd: ROOT,
+            detached: true,
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          child.on("error", (e) => log(`起弹窗失败：${e.message}`));
+          child.unref();
+        } catch (e) {
+          log(`起弹窗异常：${String(e.message).slice(0, 160)}`);
+        }
+        cleanupOldQueues();
       }
-      let hits = [];
-      try {
-        hits = JSON.parse(readFileSync(out, "utf8"));
-      } catch {
-        return; // 空文件 / 没写出来，本轮跳过
-      }
-      if (!Array.isArray(hits) || hits.length === 0) return;
-
-      const titles = hits.map((h) => h.title).filter(Boolean);
-      log(`到点 ${hits.length} 条：${titles.join(" / ")}`);
-
-      if (DRY) return;
-
-      // 起一个完全独立的弹窗进程：父进程退出后它继续活着
-      const child = spawn(process.execPath, [REMIND, "--queue", out], {
-        cwd: ROOT,
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      child.on("error", (e) => log(`起弹窗失败：${e.message}`));
-      child.unref();
-      cleanupOldQueues();
-    }
-  );
+    );
+  } catch (e) {
+    busy = false;
+    log(`巡检启动异常：${String(e.message).slice(0, 160)}`);
+  }
 }
 
 // 对齐到整分钟再开始，避免每轮都偏几秒累积

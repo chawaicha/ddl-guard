@@ -4,6 +4,7 @@ chcp 65001 >nul
 title DDL Guard - Demo
 cd /d "%~dp0.."
 set DDLG_OFFLINE=1
+set "DDL_BROWSER_HEADLESS="
 
 echo.
 echo [1/2] 写入演示任务（强制本地，不写 Supabase）...

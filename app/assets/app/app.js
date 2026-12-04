@@ -143,7 +143,10 @@ const dueMs=t=>{const s=(t.due||'').trim();
 const isStale=t=>t.g==='over'&&overHours(t)>FOCUS_MAX_OVER_H;
 /* 只有一种顺序：按截止时间从早到晚。逾期的截止时间本来就在过去，自然排在最前面；
    没写截止时间的排最后。分组的标题条只是给分组视图用，不参与排序 */
-const byDue=(a,b)=>dueMs(a)-dueMs(b);
+/* 任务自带完整 dueMs（ISO）；退回文本解析只用于原型假数据 / 没落库的草稿。
+   排序必须用完整时间，不能只比「今天 18:00 / 明天 08:00」的时分。 */
+const fullDueMs=t=>Number.isFinite(t&&t.dueMs)?t.dueMs:dueMs(t);
+const byDue=(a,b)=>fullDueMs(a)-fullDueMs(b);
 const overTotal=()=>{const o=live().filter(t=>t.g==='over').sort((a,b)=>overHours(b)-overHours(a));return o.length?o[0].age:'—'};
 
 /* 每日盘点：唯一数据源。窗口、右栏预告都读它，不再各拼各的字符串。
@@ -155,7 +158,7 @@ function digestPlan(){
   const owed=[...overs,...noDue];
   const overRows=overs.slice(0,5);
   const fresh=L.filter(t=>t.added==='今天');
-  const tmr=L.filter(t=>t.g==='tomorrow').sort((a,b)=>dueMs(a)-dueMs(b));
+  const tmr=L.filter(t=>t.g==='tomorrow').sort(byDue);
   return {
     date:`${new Date().getMonth()+1} 月 ${new Date().getDate()} 日`,
     owedN:owed.length, overN:overs.length, noDueN:noDue.length,
@@ -167,7 +170,7 @@ function digestPlan(){
   };
 }
 
-const S={view:'today',q:'',health:'ok',dnd:false,digestAt:'22:00',done:new Set(),gone:new Set(),
+const S={view:'today',q:'',health:'ok',dnd:false,dndUntil:0,digestAt:'22:00',done:new Set(),gone:new Set(),
   /* 回收站：删掉的任务先来这里，30 天后才真清。预置两条，方便看效果 */
   trash:[],sup:new Map(),expandOver:false,filter:'all',addChase:'def',chaseOn:true,chaseMin:60,chaseCustom:false,
   /* 提交前核对勾了几个：键是 任务 id + 第几项，只存本地，不改任务状态 */
@@ -183,7 +186,12 @@ const dgNight=()=>{const h=+S.digestAt.split(':')[0];return h>=18||h<4};
 /* 勿扰：原型的「现在」固定为 23:22，结束时刻按这个推，保证顶栏、右栏、设置三处一致 */
 S.dndFor=3;S.dndCustom=false;
 const CLOCK_MIN=(()=>{const d=new Date();return d.getHours()*60+d.getMinutes()})(),DND_PRESET=[1,2,3,4,8];
-const dndUntil=()=>{const m=(CLOCK_MIN+Math.round((+S.dndFor||3)*60))%(24*60);
+const dndUntil=()=>{
+  if(S.dnd&&S.dndUntil>0){
+    const d=new Date(S.dndUntil);
+    return pad2(d.getHours())+':'+pad2(d.getMinutes());
+  }
+  const m=(CLOCK_MIN+Math.round((+S.dndFor||3)*60))%(24*60);
   return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
 /* 自动提醒：全局开关 + 四档可改 */
 S.autoRemind=true;S.autoCustom=false;
@@ -193,7 +201,7 @@ const tierLabel=t=>t.u==='天'?`${CN[t.n]||t.n}天前 ${t.at}`:`${t.n} 小时前
 const tierMin=t=>t.u==='天'?t.n*1440+(+t.at.split(':')[0]*60+ +t.at.split(':')[1]):t.n*60;
 let curDrawerId=null,curDrawerKid=null;
 /* AI / 监督的异步结果，抽屉重绘后还能接着显示 */
-S.supInfo=new Map();S.ai={};
+S.supInfo=new Map();S.ai={};S.aiOpen=new Set();
 const MINI={'今晚 22:00':'今天 22:00','明天中午':'明天 12:00','明晚 23:59':'明天 23:59','周日 23:59':'11/22 23:59'};
 /* 撞车预警：排期难的不是单件事，是几件撞在同一天。设截止时间时顺带数一眼 */
 function crashFor(ms){
@@ -223,20 +231,30 @@ function setDueField(field,ms){
 /* ---------- 子任务：每一步自己是一张任务卡（自己的截止、自己的提醒、自己的详情页） ---------- */
 const hm2m=s=>{const p=String(s||'0:0').split(':');return (+p[0]||0)*60+(+p[1]||0)};
 const m2hm=m=>{const v=((m%1440)+1440)%1440;return String(Math.floor(v/60)).padStart(2,'0')+':'+String(v%60).padStart(2,'0')};
-const durText=m=>m<60?m+' 分钟':((m%60)?Math.floor(m/60)+' 小时 '+(m%60)+' 分':Math.floor(m/60)+' 小时');
+const durText=m=>{
+  if(m<60)return m+' 分钟';
+  if(m<1440){const h=Math.floor(m/60),r=m%60;return r?h+' 小时 '+r+' 分':h+' 小时'}
+  const d=Math.floor(m/1440),h=Math.floor((m%1440)/60);
+  return h?d+' 天 '+h+' 小时':d+' 天';
+};
+/** 子任务也有完整 dueMs；旧数据只有 HH:MM，才退回今天 */
+const kidDueMs=k=>Number.isFinite(k&&k.dueMs)?k.dueMs:(k&&k.at?DAY0+hm2m(k.at)*60000:Infinity);
+const kidWhen=k=>{const ms=kidDueMs(k);return Number.isFinite(ms)?fmtAt(ms):(k&&k.at?k.at:'—')};
 function kidState(k){
   if(k.skip)return{cls:'skip',note:'跳过了 · 不再催这一步'};
-  const now=CLOCK_MIN, m=hm2m(k.at);
-  if(k.done)return{cls:'done',note:k.at+' 前勾掉了'};
-  const d=now-m;
-  if(d>0)return{cls:'late',note:'本该 '+k.at+' 勾掉 · 拖了 '+durText(d)};
-  if(-d<=60)return{cls:'soon',note:'还有 '+durText(-d)+' · '+k.at+' 前勾掉'};
-  return{cls:'wait',note:k.at+' 前勾掉 · 还有 '+durText(-d)};
+  const due=kidDueMs(k);
+  if(k.done)return{cls:'done',note:kidWhen(k)+' 前勾掉了'};
+  if(!Number.isFinite(due))return{cls:'wait',note:'没写截止时间'};
+  const d=Date.now()-due; // 正=已逾期
+  if(d>0)return{cls:'late',note:'本该 '+kidWhen(k)+' 勾掉 · 拖了 '+durText(Math.round(d/60000))};
+  if(-d<=3600e3)return{cls:'soon',note:'还有 '+durText(Math.round(-d/60000))+' · '+kidWhen(k)+' 前勾掉'};
+  return{cls:'wait',note:kidWhen(k)+' 前勾掉 · 还有 '+durText(Math.round(-d/60000))};
 }
 const KID_TIERS=[{lead:60,label:'提前一小时'},{lead:10,label:'提前十分钟'},{lead:0,label:'到点'}];
 function kidTierRows(k){
-  const m=hm2m(k.at);
-  return KID_TIERS.map(x=>{const at=m-x.lead;return{hm:m2hm(at),label:x.label,passed:CLOCK_MIN>=at}});
+  const due=kidDueMs(k), now=Date.now();
+  if(!Number.isFinite(due))return [];
+  return KID_TIERS.map(x=>{const at=due-x.lead*60000;return{hm:fmtAt(at),label:x.label,passed:now>=at}});
 }
 const activeKids=t=>(t.kids||[]).filter(k=>!k.skip);
 function recomputeDone(t){
@@ -525,7 +543,7 @@ loadChk();
 
 /* ---------- 追杀时刻（每条任务自己的那份） ----------
  * 设置里的那个是全局默认；这条设过就带 custom，永远优先于默认。
- * 三种状态：跟随全局 / 单独设定 / 这条不拦。
+ * 三种状态：跟随全局 / 单独设定 / 这条不追杀。
  */
 function chaseNodeOf(t){
   return ((t&&t.remindPlan)||[]).find(n=>n&&n.kind==='chase')||null;
@@ -577,7 +595,7 @@ function chaseBlockHTML(t,opt){
     </div>`;
   }
   const s=chaseStateOf(t);
-  const head=s.state==='off'?'这条不拦'
+  const head=s.state==='off'?'这条不追杀'
     :s.state==='custom'?'单独设定 · 优先于默认'
     :'跟随全局默认';
   const big=s.state==='off'?'已关闭'
@@ -592,7 +610,7 @@ function chaseBlockHTML(t,opt){
       ${whenFieldHTML({id:'chaseWhen',mode:'chase',ph:'说一句：提前两小时 / 今晚十点',attrs:`data-when-act="chase" data-when-target="${t.uid||t.id}"`})}
       <div class="two" style="margin-top:8px">
         <button class="wide mini" type="button" data-chase-reset="${t.uid||t.id}">恢复跟随默认</button>
-        <button class="wide mini" type="button" data-chase-off="${t.uid||t.id}">${s.state==='off'?'重新打开':'这条不拦'}</button>
+        <button class="wide mini" type="button" data-chase-off="${t.uid||t.id}">${s.state==='off'?'重新打开':'这条不追杀'}</button>
       </div>
     </div>
   </div>`;
@@ -610,7 +628,7 @@ function rowHTML(t,idx){
       <span class="bar"><i style="width:${active.length?Math.round(doneN/active.length*100):0}%"></i></span></div>
     ${kids.map((k,i)=>`<div class="subrow${k.done?' done':''}${k.skip?' skip':''}${(!k.done&&!k.skip&&i===curKidIdx(t,kids))?' now':''}" data-kid-detail="${t.id}" data-ki="${i}">
       ${k.skip?'<span class="stick skipd">↺</span>':`<button class="stick" data-kid="${t.id}" data-ki="${i}" aria-label="勾掉这一段">${k.done?'✓':''}</button>`}
-      <span class="st">${escapeHTML(k.t)}</span><span class="sd num">${k.skip?'跳过':k.at}</span></div>`).join('')}</div>`:'';
+      <span class="st">${escapeHTML(k.t)}</span><span class="sd num">${k.skip?'跳过':kidWhen(k)}</span></div>`).join('')}</div>`:'';
   return `<div class="row ${colorCls} ${t.g==='over'?'over':t.g==='today'?'tod':''}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHTML(t.title)}">
     <button class="tick" data-tick="${t.id}" title="标记完成" aria-label="标记完成"></button>
     <div class="rmain">
@@ -630,7 +648,7 @@ function focusHTML(t,kind){
     <h2>${headHTML(t)}</h2>
     <div class="ftime">
       <b class="num">${over?'已逾期 '+t.age:'还剩 '+t.rel.replace('还剩 ','')}</b>
-      <span>${t.due} 截止${kids.length?` · 已拆 ${kids.length} 段，勾完 ${kids.filter(k=>k.done).length} 段${nextKid?` · 下一段 ${nextKid.at}`:''}`:''}</span>
+      <span>${t.due} 截止${kids.length?` · 已拆 ${kids.length} 段，勾完 ${kids.filter(k=>k.done).length} 段${nextKid?` · 下一段 ${kidWhen(nextKid)}`:''}`:''}</span>
     </div>
     <div class="facts">
       ${over
@@ -649,9 +667,9 @@ function paintToday(m){
   const todays=L.filter(t=>t.g==='today');
   /* 焦点两条同时显示：① 逾期 ≤3 天里最该补的一件 ② 未完成里离截止最近的一件 */
   const staleOver=overs.filter(isStale);
-  const freshOver=overs.filter(t=>!isStale(t)).sort((a,b)=>dueMs(a)-dueMs(b));
+  const freshOver=overs.filter(t=>!isStale(t)).sort(byDue);
   const focusOver=freshOver[0]||null;
-  const focusNext=L.filter(t=>t.g!=='over'&&t.g!=='none').sort((a,b)=>dueMs(a)-dueMs(b))[0]||null;
+  const focusNext=L.filter(t=>t.g!=='over'&&t.g!=='none').sort(byDue)[0]||null;
   const focusCards=[[focusOver,'over'],[focusNext,'next']].filter(([t])=>t);
   const restOver=overs.filter(t=>t!==focusOver).sort(byDue);
   const restToday=todays.filter(t=>t!==focusNext).sort(byDue);
@@ -968,7 +986,7 @@ function openConfAdd(){
   paintConfAddShot();
   $('#confAddModal').classList.add('on');setTimeout(()=>$('#cfAddSay').focus(),40);
 }
-function submitConfAdd(){
+async function submitConfAdd(){
   const raw=$('#cfAddSay').value.trim();
   if(!raw){toast('说一句就行：交了物理实验报告，交给李老师，纸质');$('#cfAddSay').focus();return}
   const r=parseConfSay(raw);
@@ -979,7 +997,22 @@ function submitConfAdd(){
   $('#confAddModal').classList.remove('on');
   if(S.view!=='confirm')S.view='confirm';
   paint();paintRail();
-  toast(`已记下「${r.title}」`,()=>{CONF.splice(CONF.indexOf(rec),1);paint();paintRail()});
+  try{
+    const saved=await window.DDG.post('/api/conf',{
+      title:rec.title,due:rec.due,to:rec.to,ch:rec.ch,note:rec.note,
+      shot:rec.shot,shotSrc:rec.shotSrc,src:rec.src,doneAt:rec.doneAt,
+    });
+    if(saved&&saved.item&&saved.item.id)rec.id=saved.item.id;
+    if(saved&&saved.item&&saved.item.createdAt)rec.createdAt=saved.item.createdAt;
+  }catch(e){
+    CONF.splice(CONF.indexOf(rec),1);paint();paintRail();
+    toast('没存上：'+e.message);
+    return;
+  }
+  toast(`已记下「${r.title}」`,()=>{
+    CONF.splice(CONF.indexOf(rec),1);paint();paintRail();
+    window.DDG.post('/api/conf',{del:rec.id}).catch(()=>{});
+  });
 }
 function paintConfirm(m){
   const wait=CONF.filter(c=>c.state==='wait'),back=CONF.filter(c=>c.state==='back'),ok=CONF.filter(c=>c.state==='ok');
@@ -1110,7 +1143,7 @@ document.addEventListener('click',e=>{
 /* ---------- 已完成 ---------- */
 const DONELIST=[['交物理实验报告','今天 11:20'],['回复辅导员登记表','今天 09:05'],['高数第三章作业','昨天 22:41'],['英语 Unit 3 测试','昨天 18:02'],['打印实验数据','11/18 15:30'],['借实验楼钥匙','11/18 10:12']];
 function paintDone(m){
-  const d=(t,w,id)=>`<div class="drow"><span class="ck">✓</span><span class="dt">${t}</span><span class="dw num">${w}</span><button title="撤回成待办" aria-label="撤回" data-undone="${id}">↺</button></div>`;
+  const d=(t,w,id)=>`<div class="drow"><span class="ck">✓</span><span class="dt">${t}</span><span class="dw num">${w}</span>${id!=null?`<button title="撤回成待办" aria-label="撤回" data-undone="${id}">↺</button>`:''}</div>`;
   m.innerHTML=`<div class="vhead"><h1>已完成</h1></div>
    <div class="recap">
      <span class="lab">本周复盘</span>
@@ -1130,6 +1163,7 @@ function paintDone(m){
 
 /* ---------- 回收站 ---------- */
 function trashAgo(at){
+  if(!at)return '时间未知';
   const m=Math.floor((T_NOW-at)/6e4);
   if(m<1)return '刚刚';
   if(m<60)return m+' 分钟前';
@@ -1138,16 +1172,33 @@ function trashAgo(at){
   return Math.floor(h/24)+' 天前';
 }
 function paintTrash(m){
-  const rows=S.trash.map(({t,at})=>{
-    const left=Math.max(0,30-Math.floor((T_NOW-at)/864e5));
+  const rows=S.trash.slice().sort((a,b)=>b.at-a.at).map(({t,at})=>{
+    const left=at?Math.max(0,30-Math.floor((T_NOW-at)/864e5)):null;
     return `<div class="trow">
       <div class="tmain"><b>${escapeHTML(t.title)}</b>
-        <span class="tmeta">${trashAgo(at)}删的 · 还剩 ${left} 天</span></div>
+        <span class="tmeta">${trashAgo(at)}删的 · ${left==null?'删除时间未知':`还剩 ${left} 天`}</span></div>
       <button data-restore="${t.id}">恢复</button></div>`;
   }).join('');
   m.innerHTML=`<div class="vhead"><h1>回收站</h1></div>
-   ${rows?`<div class="pane"><h3>${S.trash.length} 条 · 留 30 天</h3>${rows}</div>`
+   ${rows?`<div class="pane"><h3>${S.trash.length} 条 · 留 30 天<button id="purgeTrash" style="color:var(--faint)">一键清除</button></h3>${rows}</div>`
    :`<div class="nextline"><span>空着。删掉的任务会先来这里，30 天后自动清掉。</span></div>`}`;
+  const p=$('#purgeTrash');
+  if(p){
+    let armed=false;
+    p.onclick=()=>{
+      if(!armed){
+        armed=true;p.textContent='确认清除？再点一次';p.style.color='var(--red)';
+        setTimeout(()=>{if(armed){armed=false;p.textContent='一键清除';p.style.color='var(--faint)'}},4000);
+        return;
+      }
+      armed=false;p.disabled=true;p.textContent='清除中…';
+      fetch('/api/purge-trash',{method:'POST'})
+        .then(r=>r.json())
+        .then(r=>{if(!r.ok)throw new Error(r.message||'清除失败');return DDG.reload()})
+        .then(()=>toast('回收站已清空'))
+        .catch(e=>{p.disabled=false;p.textContent='一键清除';p.style.color='var(--faint)';toast(e.message)});
+    };
+  }
 }
 
 /* ---------- 搜索结果 ---------- */
@@ -1185,7 +1236,7 @@ function paintCapMeta(){
   btn.classList.toggle('on',off);
   const q=$('#capQueued'),iv=$('#capInterval');
   if(q)q.textContent=`${CAP.queued||0} 条`;
-  if(iv)iv.textContent=`${CAP.intervalMinutes||30} 分钟`;
+  if(iv)iv.textContent='复制后即时（几秒内）';
 }
 async function paintCapSetting(){
   try{Object.assign(CAP,await window.DDG.get('/api/settings'))}catch(e){}
@@ -1240,8 +1291,8 @@ function paintRail(){
   $('#progToggle').innerHTML=leftN
     ?`还剩 <b>${leftN}</b> 件${overN?` · <b class="r">${overN}</b> 件逾期`:' · 都还没到点'}`
     :'今天的都清完了，没有欠账';
-  const nxT=[...todayL].filter(t=>t.g==='today').sort((a,b)=>dueMs(a)-dueMs(b))[0];
-  const nxO=[...todayL].filter(t=>t.g==='over').sort((a,b)=>dueMs(a)-dueMs(b))[0];
+  const nxT=[...todayL].filter(t=>t.g==='today').sort(byDue)[0];
+  const nxO=[...todayL].filter(t=>t.g==='over').sort(byDue)[0];
   $('#progNext').innerHTML=nxT
     ?`下一件 <b>${escapeHTML(nxT.due.replace('今天 ',''))}</b> · ${escapeHTML(nxT.title)}`
     :nxO?`最该补的：<b class="r">${escapeHTML(nxO.title)}</b>`:'';
@@ -1518,7 +1569,7 @@ function refreshDrawer(){
   $('#drawer').scrollTop=sc;
 }
 /* 真实现由 api.js 覆盖（写库 + 重新拉数据）；这里只在数据层没起来时兜底 */
-let delReminder=null,setAutoRemind=null;
+let delReminder=null,setAutoRemind=null,persistConfState=null;
 let supGet=null,supList=null,supSave=null,supCancel=null;
 let aiSteps=null,aiSplit=null;
 let supFullFor=null,supAllAt=0;
@@ -1547,9 +1598,10 @@ async function commitKidInput(inp){
   const k=t&&t.kids?t.kids[curDrawerKid]:null;
   if(!k)return;
   const d=new Date(r.ms);
+  k.dueMs=+d;
   k.at=`${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   refreshDrawer();
-  toast(`这一步改到 ${k.at}，它自己的提醒跟着重排`);
+  toast(`这一步改到 ${kidWhen(k)}，它自己的提醒跟着重排`);
 }
 async function commitRemInput(inp){
   const r=await whenResolve(inp);
@@ -1772,6 +1824,7 @@ async function runAiSteps(tid,force){
   try{
     const r=await aiSteps(tid,force);
     S.ai[tid]={steps:r.steps};
+    S.aiOpen.add(tid);
     refreshDrawer();
     if(r.cached)toast('这三条是之前想好的，想换就点「换一组」');
   }catch(e){
@@ -1784,11 +1837,13 @@ async function runAiSplit(tid,force){
   try{
     const r=await aiSplit(tid,force);
     if(r.cached){
+      S.aiOpen.add(tid);
       fill(`<div class="aio-h">已经拆过了</div><div class="aio-i"><b>·</b><span>${r.subtasks.length} 条小任务在下面；要重排就点下面这个按钮（会删掉没做完的）</span></div><div class="aio-f"><button class="wide" data-ai-split="${tid}" data-ai-force="1">重排：删掉没做完的，按现在重新推一遍</button></div>`);
       toast('已经拆过了：'+r.subtasks.length+' 条小任务');
       return;
     }
-    await reload();
+    S.aiOpen.add(tid);
+    await window.DDG.reload();
     refreshDrawer();
     toast('拆好了：'+r.subtasks.length+' 条小任务，各到自己时间点头会响');
   }catch(e){
@@ -1810,13 +1865,22 @@ function supStateOf(t,ki){
 }
 const supMain=t=>{const st=S.supInfo.get(String(t.id));return st&&st.exists?st:null};
 async function loadSup(t,redraw){
-  if(!t||!t.uid)return;
+  if(!t)return;
+  if(!t.uid){
+    S.supInfo.set(String(t.id),{unavailable:true,error:'这条还没落库'});
+    if(redraw&&curDrawerId!=null&&$('#drawer').classList.contains('on'))refreshSup();
+    return;
+  }
   try{
     const st=await supGet(t.id);
     S.supInfo.set(String(t.id),st);
     supFullFor=String(t.id);
     if(redraw&&curDrawerId!=null&&$('#drawer').classList.contains('on'))refreshSup();
-  }catch(e){/* 面板离线时不动；表单照填，提交会报错 */}
+  }catch(e){
+    // 以前这里静默吞掉：本地测试任务会一直卡在「读取中…」。
+    S.supInfo.set(String(t.id),{unavailable:true,error:e.message||'监督读取失败',exists:false});
+    if(redraw&&curDrawerId!=null&&$('#drawer').classList.contains('on'))refreshSup();
+  }
 }
 async function loadSupAll(force){
   if(!force&&Date.now()-supAllAt<20000)return;
@@ -1836,13 +1900,16 @@ async function loadSupAll(force){
 function supBlockHTML(t,ki){
   const kids=t.kids||[],kid=ki!=null?kids[ki]:null;
   const st=S.supInfo.get(String(t.id))||null;
+  const unavailable=!!(st&&st.unavailable);
   const mine=kid?supStateOf(t,ki):supMain(t);
   const main=supMain(t);
   const inherited=!!kid&&!mine&&!!main;
   const eff=mine||main;
   const nm=eff?eff.name||'':'',ml=eff?eff.email||'':'';
-  const state=!st?'读取中…':(mine?'监督中':(inherited?'跟整件事一样':'未开启'));
-  const note=mine
+  const state=unavailable?'不可用':(!st?'读取中…':(mine?'监督中':(inherited?'跟整件事一样':'未开启')));
+  const note=unavailable
+    ? `这条暂时不能创建监督：${escapeHTML(st.error||'监督接口不可用')}。监督需要正式面板连接 Supabase，测试面板里的本地任务不支持。`
+    : mine
     ? `已经在盯着${kid?'这一步':'这一条'}了；${ml?'到期还没勾，会再发一封邮件提醒他。':'但没填邮箱，到期不会自动发信。'}`
     : inherited
       ? `现在跟整件事一样：${escapeHTML(main.name||main.email||'')}。填了就只改${kid?'这一步':'这一条'}。`
@@ -1859,14 +1926,14 @@ function supBlockHTML(t,ki){
         ${st&&st.note?`<div class="hintline"><span class="warn">${escapeHTML(st.note)}</span></div>`:''}
       </div>`:'';
   return `<div class="d-sec collapsible" id="d-sup" data-tone="violet">
-     <div class="sec-h"><span class="ico">⇗</span><h4>监督</h4><span class="smeta">${state}</span></div>
+     <div class="sec-h"><span class="ico">⇗</span><h4>监督</h4><span class="smeta ${unavailable?'warn':''}">${state}</span></div>
      <div class="sec-b">
        ${linkBox}
        <label class="flabel" for="fSupName">怎么称呼对方</label>
-       <input class="field" id="fSupName" data-sup-name value="${escapeHTML(nm)}" placeholder="比如 老王">
+       <input class="field" id="fSupName" data-sup-name value="${escapeHTML(nm)}" placeholder="比如 老王"${unavailable?' disabled':''}>
        <label class="flabel gap" for="fSupMail">对方邮箱</label>
-       <input class="field" id="fSupMail" type="email" data-sup-mail value="${escapeHTML(ml)}" placeholder="比如 laowang@qq.com">
-       <button class="pri" style="width:100%;margin-top:12px" data-sup-save="${t.id}"${kid&&kid.uid?' data-sup-target="'+kid.uid+'"':''}${kid!=null?' data-sup-ki="'+ki+'"':''}>${mine?'保存':(inherited?'改成只盯这一步':(kid?'只给这一步拉人':'发送监督邀请'))}</button>
+       <input class="field" id="fSupMail" type="email" data-sup-mail value="${escapeHTML(ml)}" placeholder="比如 laowang@qq.com"${unavailable?' disabled':''}>
+       <button class="pri" style="width:100%;margin-top:12px" data-sup-save="${t.id}"${kid&&kid.uid?' data-sup-target="'+kid.uid+'"':''}${kid!=null?' data-sup-ki="'+ki+'"':''}${unavailable?' disabled':''}>${unavailable?'监督不可用':mine?'保存':(inherited?'改成只盯这一步':(kid?'只给这一步拉人':'发送监督邀请'))}</button>
        ${mine?`<button class="wide" style="margin-top:8px" data-sup-cancel="${supKey(t,ki)}">${kid?'撤掉这一步的监督':'撤销监督'}</button>`:''}
        ${scope?`<div class="hintline" style="margin-top:8px">${scope}</div>`:''}
        <div class="hintline" style="margin-top:8px">${note}</div>
@@ -1928,7 +1995,7 @@ function taskDrawerHTML(t){
                :`<button class="stick" data-kid="${t.id}" data-ki="${i}" aria-label="${k.done?'取消勾选这一步':'勾掉这一步'}">${k.done?'✓':''}</button>`}
              <span class="snum num">${i+1}</span>
              <div class="kmain">
-               <div class="ktitle">${isNow?'<span class="nowtag">现在做这段</span>':''}<span class="ktt">${escapeHTML(k.t)}</span><span class="ktime num">${k.at}</span></div>
+               <div class="ktitle">${isNow?'<span class="nowtag">现在做这段</span>':''}<span class="ktt">${escapeHTML(k.t)}</span><span class="ktime num">${kidWhen(k)}</span></div>
                <div class="knote">${escapeHTML(st.note)}</div>
              </div>
              <span class="kgo" aria-hidden="true">›</span>
@@ -1967,9 +2034,7 @@ function kidDrawerHTML(t,i){
   const st=kidState(k);
   const rows=kidTierRows(k);
   const passed=rows.filter(r=>r.passed).length;
-  const tagText=k.done?`${k.at} 前勾掉了`
-    :k.skip?'跳过了，不再催'
-    :(()=>{const d=CLOCK_MIN-hm2m(k.at);return d>0?`拖了 ${durText(d)}`:`还有 ${durText(-d)}`})();
+  const tagText=st.note;
   const tone=st.cls==='late'?'red':st.cls==='soon'?'amber':st.cls==='wait'?'brand':'grey';
 
   const hero=`<div class="d-hero">
@@ -1978,7 +2043,7 @@ function kidDrawerHTML(t,i){
      <h2 class="d-title">${escapeHTML(k.t)}</h2>
      <div class="d-tags">
        <span class="tg ${tone}">● ${escapeHTML(tagText)}</span>
-       <span class="tg grey">这一步 ${k.at} 到期</span>
+       <span class="tg grey">这一步 ${kidWhen(k)} 到期</span>
      </div>
    </div>`;
 
@@ -1996,19 +2061,19 @@ function kidDrawerHTML(t,i){
   const due=`<div class="d-sec" id="d-due" data-tone="amber">
      <div class="sec-h"><span class="ico">◷</span><h4>截止</h4><span class="smeta ${st.cls==='late'?'bad':''}">${escapeHTML(tagText)}</span></div>
      <div class="sec-b">
-       <div class="dtime-big num">${k.at}</div>
+       <div class="dtime-big num">${kidWhen(k)}</div>
        ${whenFieldHTML({id:'fDue',mode:'kid',ph:'说一句：下午六点 / 18:30',val:'',attrs:'data-when-act="kid"'})}
      </div>
    </div>`;
 
   const rem=`<div class="d-sec" id="d-rem" data-tone="brand">
-     <div class="sec-h"><span class="ico">◔</span><h4>提醒</h4><span class="smeta ${k.skip?'':S.autoRemind?'':'warn'}">${k.skip?'已跳过':S.autoRemind?`按 ${k.at} 往前排`:'自动提醒已关'}</span></div>
+     <div class="sec-h"><span class="ico">◔</span><h4>提醒</h4><span class="smeta ${k.skip?'':S.autoRemind?'':'warn'}">${k.skip?'已跳过':S.autoRemind?`按 ${kidWhen(k)} 往前排`:'自动提醒已关'}</span></div>
      <div class="sec-b">
        ${S.autoRemind?rows.map(r=>`<div class="ri${k.done?' off':''}">
          <span class="tag2 auto">自动</span><b class="num">${r.hm}</b><span class="note2">${r.label}</span>
          <em class="kwhen">${r.passed?(k.done?'提醒已停':'响过了'):'还没到'}</em></div>`).join(''):''}
        ${remRowsHTML(t.id+':'+i)}
-       ${whenFieldHTML({id:'remWhen',mode:'rem',ph:'说一句：今晚八点 / 提前半小时',attrs:`data-when-act="rem" data-when-due="${DAY0+hm2m(k.at)*60000}"`})}
+       ${whenFieldHTML({id:'remWhen',mode:'rem',ph:'说一句：今晚八点 / 提前半小时',attrs:`data-when-act="rem" data-when-due="${kidDueMs(k)}"`})}
      </div>
    </div>`;
 
@@ -2082,43 +2147,57 @@ function plainDrawerHTML(t){
    </div>`;
 
   const autoOff=(t.remindPlan||[]).some(n=>n&&n.kind==='muted');
-  /* 这一块必须画「后端真排出来的节点」，不能画写死的四档模板：
-     「两小时后截止」这种任务根本不会排三天前/一天前，模板会显示一堆这条任务压根没有的提醒，
-     真正排上的（比如「刚记下就要到点了」16:10）反而看不见 —— 看起来就像"提醒没排"。
-     没有节点时才退回四档预览，并标成「待排」。 */
+  const allMuted=(t.remindPlan||[]).some(n=>n&&n.kind==='muted'&&n.all);
+  const noDue=t.g==='none'||!isFinite(dueMs(t));
+  const overdue=t.g==='over';
+  const soon=!noDue&&!overdue&&(dueMs(t)-Date.now()<3*3600e3);
   const NODE_SKIP=['chase','shape','muted','custom','supervise','promise']; // final 是真实提醒，不能跳过
   const autoNodes=(t.remindPlan||[])
     .filter(n=>n&&n.at&&!NODE_SKIP.includes(n.kind))
-    .map(n=>({ms:Date.parse(n.at),label:n.label||'',sent:!!n.sent}))
+    .map(n=>({ms:Date.parse(n.at),label:n.label||'',sent:!!n.sent,kind:n.kind,disabled:!!n.disabled}))
     .filter(n=>isFinite(n.ms)&&n.ms>0)
     .sort((a,b)=>a.ms-b.ms);
   const nowTick=Date.now();
   const autoRows=autoNodes.length
     ? autoNodes.map(n=>{
         const past=n.ms<=nowTick;
-        return `<div class="ri${n.sent?' off':''}">`
+        return `<div class="ri${n.sent||n.disabled?' off':''}">`
           +`<span class="tag2 auto">自动</span>`
           +`<b class="num">${escapeHTML(fmtAt(n.ms))}</b>`
           +(n.label?`<span class="note2">${escapeHTML(n.label)}</span>`:'')
-          +`<em class="kwhen">${n.sent?'响过了':past?'马上弹':'还没到'}</em></div>`;
+          +`<em class="kwhen">${n.disabled?'已关':n.sent?'响过了':past?'马上弹':'还没到'}</em>`
+          +`<button class="x" type="button" data-rem-node="${escapeHTML(n.kind)}" data-rem-node-on="${n.disabled?'1':'0'}" aria-label="${n.disabled?'打开':'关闭'}这一档">${n.disabled?'开':'关'}</button></div>`;
       }).join('')
-    : S.autoTiers.map(tt=>`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">${tierLabel(tt)}</b><em class="kwhen">待排</em></div>`).join('');
-  const autoMeta=autoOff?'这条只按自己设的时间'
+    : S.autoTiers.map(tt=>`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">${tierLabel(tt)}</b><em class="kwhen">${noDue?'没截止':(overdue||soon)?'已过':'待排'}</em></div>`).join('');
+  const autoNote=autoNodes.length?''
+    :noDue?'没写截止时间，不排自动提醒'
+    :overdue?'截止已过，四档自动提醒都在过去；改一个未来截止时间会重新排'
+    :soon?'截止不到 3 小时，四档都在过去；到点前按追杀时刻直接拦'
+    :'四档都在未来，但还没生成节点';
+  const autoMeta=allMuted?'本条提醒已关闭'
+    :autoOff?'自动提醒已关'
     :!S.autoRemind?'自动提醒已关'
-    :autoNodes.length?`已排 ${autoNodes.length} 个节点`:'还没排上';
+    :overdue?'已逾期'
+    :autoNodes.length?`已排 ${autoNodes.length} 个节点`
+    :noDue?'没写截止'
+    :soon?'自动档已过'
+    :'还没排上';
   const rem=`<div class="d-sec" id="d-rem" data-tone="brand">
-     <div class="sec-h"><span class="ico">◔</span><h4>提醒</h4><span class="smeta ${(autoOff||!S.autoRemind)?'warn':''}">${autoMeta}</span></div>
+     <div class="sec-h"><span class="ico">◔</span><h4>提醒</h4><span class="smeta ${(allMuted||autoOff||!S.autoRemind||noDue||overdue||soon)?'warn':''}">${autoMeta}</span></div>
      <div class="sec-b">
-       ${autoOff?`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">已关</b><span class="note2">自动节点不响，只弹下面这几条</span></div>`
-       :!S.autoRemind?`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">已关闭</b><span class="note2">自动节点不响；追杀时刻按它自己的开关</span></div>`
-       :autoRows}
-       ${remRowsHTML(t.id)}
-       ${whenFieldHTML({id:'remWhen',mode:'rem',ph:'说一句：今晚八点 / 提前半小时',attrs:`data-when-act="rem" data-when-due="${isFinite(dueMs(t))?dueMs(t):''}"`})}
+       ${allMuted
+         ?`<div class="ri off"><span class="tag2 auto">提醒</span><b class="num">已关闭</b><span class="note2">自动和手动提醒都不响；追杀时刻仍由它自己的开关控制</span></div>`
+         :`${autoOff?`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">已关</b><span class="note2">自动节点不响，只弹下面这几条</span></div>`
+           :!S.autoRemind?`<div class="ri off"><span class="tag2 auto">自动</span><b class="num">已关闭</b><span class="note2">自动节点不响；追杀时刻按它自己的开关</span></div>`
+           :autoRows+(autoNote?`<div class="mini" style="color:var(--faint);line-height:1.7;margin:2px 0 6px">${autoNote}</div>`:'')}
+           ${remRowsHTML(t.id)}
+           ${whenFieldHTML({id:'remWhen',mode:'rem',ph:'说一句：今晚八点 / 提前半小时',attrs:`data-when-act="rem" data-when-due="${isFinite(dueMs(t))?dueMs(t):''}"`})}`}
+       <div style="margin-top:8px"><button class="wide mini" type="button" style="width:100%" data-rem-mute="${allMuted?'off':'on'}">${allMuted?'重新打开本条提醒':'关闭本条提醒'}</button></div>
      </div>
    </div>`;
 
   const aiOut=(S.ai[t.id]&&S.ai[t.id].steps)||null;
-  const ai=`<div class="d-sec collapsible" id="d-ai" data-tone="brand">
+  const ai=`<div class="d-sec collapsible${S.aiOpen.has(t.id)?' open':''}" id="d-ai" data-tone="brand">
      <div class="sec-h"><span class="ico">✦</span><h4>AI</h4><span class="smeta">${(t.kids||[]).length?'已拆成 '+(t.kids||[]).length+' 步':'模型现想'}</span></div>
      <div class="sec-b">
        <div class="two">
@@ -2152,7 +2231,14 @@ function closeDrawer(){
 /* 抽屉次级分区（AI/监督/删除）默认折叠成标题条，点标题展开/收起 */
 document.addEventListener('click',e=>{
   const h=e.target.closest('.d-sec.collapsible .sec-h');
-  if(h){h.parentElement.classList.toggle('open');}
+  if(h){
+    const sec=h.parentElement;
+    sec.classList.toggle('open');
+    if(sec.id==='d-ai'&&curDrawerId!=null){
+      if(sec.classList.contains('open'))S.aiOpen.add(curDrawerId);
+      else S.aiOpen.delete(curDrawerId);
+    }
+  }
 });
 
 /* ---------- 复制原文 ---------- */
@@ -2338,15 +2424,40 @@ function paintDigestSetting(){
 
 function paintAutoSetting(){
   const box=$('#autoChips');if(!box)return;
-  const meta=$('#autoMeta'),btn=$('#autoToggle');
-  if(meta){meta.textContent='固定策略';meta.classList.remove('warn')}
-  if(btn){btn.style.display='none';const row=btn.closest('.set-row');if(row)row.style.display='none'}
-  box.classList.remove('off');
-  box.innerHTML='<div class="mini" style="color:var(--faint);line-height:1.7">远期：3 天 / 1 天前的 16:30；临期：6 小时 / 3 小时前。当前版本固定，不支持自定义档位。</div>';
-  const custom=$('#autoCustom');if(custom)custom.classList.add('hide');
+  const on=S.autoRemind,meta=$('#autoMeta'),btn=$('#autoToggle');
+  if(meta){meta.textContent=on?`开着 · ${S.autoTiers.length} 档`:'已关闭';meta.classList.toggle('warn',!on)}
+  if(btn){btn.textContent=on?'一键关闭':'重新打开';btn.classList.toggle('on',!on);btn.style.display=''}
+  if(btn){const row=btn.closest('.set-row');if(row)row.style.display=''}
+  const sorted=[...S.autoTiers].map((t,i)=>({t,i})).sort((a,b)=>tierMin(b.t)-tierMin(a.t));
+  box.classList.toggle('off',!on);
+  box.innerHTML=sorted.map(({t,i})=>`<button data-tier="${i}" ${on?'':'disabled'}>${tierLabel(t)}</button>`).join('')
+    +`<button data-tier="custom" class="${S.autoCustom&&on?'sel':''}" ${on?'':'disabled'}>自定义</button>`;
+  const showCustom=on&&S.autoCustom;
+  const custom=$('#autoCustom');if(custom)custom.classList.toggle('hide',!showCustom);
+  if(showCustom){
+    $('#autoTiers').innerHTML=S.autoTiers.map((t,i)=>`<div class="tier-row${t.u==='小时'?' is-hour':''}">
+      <span class="tn">${i+1}</span>
+      <input type="number" min="1" max="30" value="${t.n}" data-i="${i}" data-k="n" aria-label="第 ${i+1} 档提前数量">
+      <span class="unit"><select data-i="${i}" data-k="u" aria-label="第 ${i+1} 档单位"><option${t.u==='天'?' selected':''}>天</option><option${t.u==='小时'?' selected':''}>小时</option></select></span>
+      <span class="tw"><span class="tl">那天的</span><input type="text" value="${t.u==='天'?t.at:''}" placeholder="16:30" data-i="${i}" data-k="at" ${t.u==='天'?'':'disabled'} aria-label="第 ${i+1} 档时刻"></span>
+    </div>`).join('');
+  }
   paintChaseSetting();
   if(curDrawerId&&$('#drawer').classList.contains('on')){
     const sc=$('#drawer').scrollTop;openDrawer(curDrawerId,null,curDrawerKid);$('#drawer').scrollTop=sc;
+  }
+}
+
+/** 自动提醒设置落盘：开关 + 四档，服务端顺手重排所有未完成任务 */
+async function saveAutoSettings(msg){
+  try{
+    const r=await DDG.post('/api/settings',{autoRemind:S.autoRemind,autoTiers:S.autoTiers});
+    if(r&&Array.isArray(r.autoTiers)&&r.autoTiers.length)S.autoTiers=r.autoTiers;
+    if(r&&typeof r.autoRemind==='boolean')S.autoRemind=r.autoRemind;
+    paintAutoSetting();
+    if(msg)toast(msg);
+  }catch(e){
+    toast('自动提醒没保存：'+e.message);
   }
 }
 
@@ -2706,11 +2817,24 @@ function cfSetState(id,state,msg){
   const before=c.state;c.state=state;
   if(state==='wait')c.waited=0;
   if(curConfId===id){closeDrawer();paint()}else{paint();paintRail()}
-  if(msg)toast(msg,()=>{c.state=before;paint();paintRail()});
+  if(msg)toast(msg,()=>{
+    c.state=before;paint();paintRail();
+    if(typeof persistConfState==='function')persistConfState(id,before);
+  });
 }
-function completeTask(id){
+async function completeTask(id){
   const t=T.find(x=>x.id===Number(id));if(!t)return;
+  if(!t.uid){toast('这条还没落库，刷新一下再试');return}
   S.done.add(t.id);paint();paintRail();
+  try{
+    // 以前这里只改内存：勾完刷新就回来了。必须写库后再重拉。
+    await DDG.post('/api/action',{id:t.uid,type:'done'});
+    await DDG.reload();
+  }catch(e){
+    S.done.delete(t.id);paint();paintRail();
+    toast('没勾上：'+e.message);
+    return;
+  }
   queueDeliver(t);
 }
 /* 删除 = 移入回收站。它本身就是可逆的，所以不再弹二次确认，也不进撤销条 */
@@ -2723,6 +2847,11 @@ function trashTask(id){
   toast(`已移入回收站：「${t.title}」`);
 }
 function restoreTask(id){
+  const sid=String(id);
+  if(sid.startsWith('keep:')){
+    DDG.post('/api/keep',{restore:sid.slice(5)}).then(()=>DDG.reload()).then(()=>toast('已恢复，回到备忘')).catch(e=>toast(e.message));
+    return;
+  }
   const i=S.trash.findIndex(x=>x.t.id===Number(id));if(i<0)return;
   const rec=S.trash.splice(i,1)[0];
   S.gone.delete(rec.t.id);
@@ -2869,8 +2998,20 @@ document.addEventListener('click',e=>{
       const rec={id:'c'+(++confSeq),title:cur.title,src:'完成时补记',due:cur.due,doneAt:'刚刚',
         waited:0,state:'wait',to:'',ch:'',shot:'',shotSrc:'',note:''};
       CONF.unshift(rec);paint();paintRail();
+      (async()=>{
+        try{
+          const saved=await window.DDG.post('/api/conf',{
+            title:rec.title,due:rec.due,taskId:cur.uid||null,src:rec.src,doneAt:rec.doneAt,
+          });
+          if(saved&&saved.item&&saved.item.id)rec.id=saved.item.id;
+        }catch(e){
+          CONF.splice(CONF.indexOf(rec),1);paint();paintRail();
+          toast('待确认没记上：'+e.message);
+        }
+      })();
       toast('已记进「待确认」。渠道、交给谁在那条里补',
-        ()=>{CONF.splice(CONF.indexOf(rec),1);S.done.delete(cur.id);paint();paintRail()});
+        ()=>{CONF.splice(CONF.indexOf(rec),1);S.done.delete(cur.id);paint();paintRail();
+          window.DDG.post('/api/conf',{del:rec.id}).catch(()=>{});});
     }
     paintDeliver();return}
 
@@ -2994,7 +3135,7 @@ document.addEventListener('click',e=>{
     const k=t.kids[i];
     k.skip=0;recomputeDone(t);paint();paintRail();
     if($('#drawer').classList.contains('on'))openDrawer(t.id,null,curDrawerKid);
-    toast(`这一步恢复了：${k.t} · ${k.at} 前勾掉`);
+    toast(`这一步恢复了：${k.t} · ${kidWhen(k)} 前勾掉`);
     return}
 
   const kidSnooze=e.target.closest('[data-kid-snooze]');
@@ -3002,14 +3143,15 @@ document.addEventListener('click',e=>{
     const t=T.find(x=>x.id===Number(kidSnooze.dataset.kidSnooze));
     const i=Number(kidSnooze.dataset.ki);
     if(!t||!t.kids||!t.kids[i])return;
-    const k=t.kids[i], old=k.at;
-    k.at=m2hm(hm2m(k.at)+Number(kidSnooze.dataset.min));
+    const k=t.kids[i], oldDue=kidDueMs(k), oldAt=k.at;
+    const nextDue=oldDue+Number(kidSnooze.dataset.min)*60000;
+    k.dueMs=nextDue;
+    if(Number.isFinite(nextDue)){const nd=new Date(nextDue);k.at=`${pad2(nd.getHours())}:${pad2(nd.getMinutes())}`}
     paint();paintRail();
     if($('#drawer').classList.contains('on'))openDrawer(t.id,null,curDrawerKid);
-    const dm=/(\d{1,2}:\d{2})/.exec(t.due);
-    const past=dm&&hm2m(k.at)>hm2m(dm[1]);
-    toast(`「${k.t}」挪到 ${k.at}（原来 ${old}）${past?` · 已经越过整件事 ${dm[1]} 的红线`:''}`,
-      ()=>{k.at=old;paint();paintRail();if($('#drawer').classList.contains('on'))openDrawer(t.id,null,curDrawerKid)});
+    const past=Number.isFinite(nextDue)&&Number.isFinite(t.dueMs)&&nextDue>t.dueMs;
+    toast(`「${k.t}」挪到 ${kidWhen(k)}（原来 ${fmtAt(oldDue)}）${past?` · 已经越过整件事 ${t.due} 的红线`:''}`,
+      ()=>{k.dueMs=oldDue;k.at=oldAt;paint();paintRail();if($('#drawer').classList.contains('on'))openDrawer(t.id,null,curDrawerKid)});
     return}
 
   const kidDetail=e.target.closest('[data-kid-detail]');
@@ -3032,7 +3174,18 @@ document.addEventListener('click',e=>{
     const t=T.find(x=>x.id===Number(next.dataset.kidNext));
     if(!t)return;
     const k=t.kids&&t.kids.find(x=>!x.done);
-    if(k){k.done=1;paint();paintRail();toast(`完成一段：${k.t}`,()=>{k.done=0;paint();paintRail()})}
+    if(k){
+      k.done=1;paint();paintRail();
+      if(k.uid){
+        DDG.post('/api/action',{id:k.uid,type:'done'})
+          .then(()=>DDG.reload())
+          .catch(e=>{k.done=0;paint();paintRail();toast('没勾上：'+e.message)});
+      }
+      toast(`完成一段：${k.t}`,()=>{
+        k.done=0;paint();paintRail();
+        if(k.uid)DDG.post('/api/action',{id:k.uid,type:'undone'}).then(()=>DDG.reload()).catch(()=>{});
+      });
+    }
     else completeTask(t.id);   /* 没拆段，或每一段都做完了 → 整件完成 */
     return}
 
@@ -3091,6 +3244,40 @@ document.addEventListener('click',e=>{
   if(rQuick){e.stopPropagation();
     const ton=rQuick.dataset.remQuick==='tonight';
     addReminder(ton?atToday(22,0):atTomorrow(8,0),rQuick.textContent.trim());
+    return}
+
+  const rMute=e.target.closest('[data-rem-mute]');
+  if(rMute){e.stopPropagation();
+    const t=T.find(x=>x.id===Number(curDrawerId));
+    if(!t||!t.uid){toast('这条还没落库');return}
+    const on=rMute.dataset.remMute==='on';
+    rMute.disabled=true;
+    DDG.post('/api/remind',{id:t.uid,muteAll:on})
+      .then(()=>DDG.reload())
+      .then(()=>refreshDrawer())
+      .then(()=>toast(on?'本条提醒已关闭：自动和手动都不响':'本条提醒已重新打开'))
+      .catch(err=>{rMute.disabled=false;toast(err.message)});
+    return}
+
+  const rAuto=e.target.closest('[data-rem-auto]');
+  if(rAuto){e.stopPropagation();
+    const on=rAuto.dataset.remAuto==='on';
+    if(typeof setAutoRemind==='function')setAutoRemind(on);
+    return}
+
+  const rNode=e.target.closest('[data-rem-node]');
+  if(rNode){e.stopPropagation();
+    const t=T.find(x=>x.id===Number(curDrawerId));
+    if(!t||!t.uid){toast('这条还没落库');return}
+    const on=rNode.dataset.remNodeOn==='1';
+    const body={id:t.uid};
+    if(on)body.nodeOn=rNode.dataset.remNode;else body.nodeOff=rNode.dataset.remNode;
+    rNode.disabled=true;
+    DDG.post('/api/remind',body)
+      .then(()=>DDG.reload())
+      .then(()=>refreshDrawer())
+      .then(()=>toast(on?'这一档已打开':'这一档已关，其他档照旧'))
+      .catch(err=>{rNode.disabled=false;toast(err.message)});
     return}
 
   const rDel=e.target.closest('[data-rem-at]');
@@ -3231,12 +3418,28 @@ let chkDirty=false;
 $('#liveBtn').onclick=()=>{openSet();document.querySelector('#setModal .tabs [data-s="cap"]').click()};
 if($('#pendBtn'))$('#pendBtn').onclick=openPending;
 if($('#offlineFix'))$('#offlineFix').onclick=openSet;
+const paintDndButton=()=>{
+  const b=$('#dndBtn');if(!b)return;
+  b.classList.toggle('on',S.dnd);
+  b.setAttribute('aria-pressed',String(S.dnd));
+  b.textContent=S.dnd?`勿扰 · 到 ${dndUntil()}`:'勿扰';
+};
 const setDnd=v=>{
+  const before={dnd:S.dnd,until:S.dndUntil};
   S.dnd=v;
-  $('#dndBtn').classList.toggle('on',S.dnd);
-  $('#dndBtn').setAttribute('aria-pressed',String(S.dnd));
-  $('#dndBtn').textContent=S.dnd?`勿扰 · 到 ${dndUntil()}`:'勿扰';
-  paintRail();paintDigestSetting();paintDndSetting();
+  if(!v)S.dndUntil=0;
+  paintDndButton();paintRail();paintDigestSetting();paintDndSetting();
+  if(window.DDG&&typeof DDG.post==='function'){
+    DDG.post('/api/dnd',v?{minutes:Math.round((+S.dndFor||3)*60)}:{off:true})
+      .then(r=>{
+        if(!r)return;
+        S.dnd=!!r.on;
+        S.dndUntil=r.on?Date.parse(r.until)||0:0;
+        if(r.minutes)S.dndFor=Number(r.minutes)||S.dndFor;
+        paintDndButton();paintRail();paintDigestSetting();paintDndSetting();
+      })
+      .catch(e=>{S.dnd=before.dnd;S.dndUntil=before.until;paintDndButton();paintRail();paintDigestSetting();paintDndSetting();toast('勿扰没保存：'+e.message)});
+  }
 };
 $('#dndBtn').onclick=()=>setDnd(!S.dnd);
 $('#dndSetBtn').onclick=()=>{setDnd(!S.dnd);toast(S.dnd?`勿扰已打开，到 ${dndUntil()} 自动恢复`:'勿扰已关掉')};
@@ -3251,7 +3454,7 @@ $('#autoToggle').onclick=()=>{
   S.autoRemind=!S.autoRemind;
   if(!S.autoRemind)S.autoCustom=false;
   paintAutoSetting();
-  toast(S.autoRemind?`自动提醒已打开：又按 ${S.autoTiers.length} 档重排`:'自动提醒已全部关掉，只留你手动加的时间');
+  saveAutoSettings(S.autoRemind?`自动提醒已打开：按 ${S.autoTiers.length} 档重排`:'自动提醒已全部关掉，只留你手动加的时间');
 };
 $('#autoChips').addEventListener('click',e=>{
   const b=e.target.closest('[data-tier]');if(!b)return;
@@ -3267,9 +3470,10 @@ $('#autoTiers').addEventListener('change',e=>{
   if(k==='n')t.n=Math.max(1,Math.min(30,Math.round(+el.value||1)));
   else if(k==='u')t.u=el.value;
   else if(el.value)t.at=el.value;
-  paintAutoSetting();toast(`第 ${i+1} 档：${tierLabel(t)}`);
+  paintAutoSetting();
+  saveAutoSettings(`第 ${i+1} 档：${tierLabel(t)}`);
 });
-$('#autoReset').onclick=()=>{S.autoTiers=JSON.parse(AUTO_DEFAULT);paintAutoSetting();toast('已恢复默认四档')};
+$('#autoReset').onclick=()=>{S.autoTiers=JSON.parse(AUTO_DEFAULT);paintAutoSetting();saveAutoSettings('已恢复默认四档')};
 
 /* 追杀时刻（全局） */
 $('#chaseToggle').onclick=async()=>{

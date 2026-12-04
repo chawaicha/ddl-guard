@@ -157,6 +157,16 @@ function readSettingsJson() {
   }
 }
 
+/** 设置页的自动提醒：开关 + 四档（数字/单位/天档那天的时刻） */
+function readAutoSettings() {
+  const s = readSettingsJson();
+  const tiers = pure.normalizeAutoTiers(s.autoTiers);
+  return {
+    autoRemind: s.autoRemind !== false,
+    autoTiers: tiers.length ? tiers : pure.DEFAULT_AUTO_TIERS,
+  };
+}
+
 /** 当前全局默认：{ enabled, minutes, isDefault } */
 function chaseDefaults() {
   const s = readSettingsJson();
@@ -229,7 +239,9 @@ const USE_SUPABASE = Boolean(SB_URL && SB_KEY) && !process.env.DDLG_OFFLINE;
 
 /** 当前策略。每次现拼，所以用户在设置里改完立刻生效，不用重启 */
 function planCtxNow() {
+  const auto = readAutoSettings();
   return pure.planCtx({
+    ...auto,
     nodes: REMIND_NODES,
     remindHour: REMIND_HOUR,
     remindMinute: REMIND_MINUTE,
@@ -293,6 +305,23 @@ function mergeV2(plan, dueIso, nowMs = Date.now(), minutes, createdMs) {
   const own = !!(old && old.custom && Number.isFinite(Number(old.minutes)));
   const mins = minutes ?? (own ? Number(old.minutes) : undefined);
   const base = buildRemindPlan(dueIso, nowMs, mins, createdMs, own);
+  // 逐条关掉的档位在重排时保留（否则改个截止就全复活）
+  const offKinds = new Set(
+    (Array.isArray(plan) ? plan : []).filter((n) => n && n.disabled && n.kind !== CHASE_KIND).map((n) => n.kind)
+  );
+  if (offKinds.size) {
+    for (const n of base) if (n && offKinds.has(n.kind)) n.disabled = true;
+  }
+  // 整条静音：重排后新生成的自动档也得继续静音
+  const allMuted = (Array.isArray(plan) ? plan : []).some((n) => n && n.kind === MUTED_KIND && n.all);
+  if (allMuted) {
+    for (const n of base) {
+      if (n && n.kind !== CHASE_KIND) {
+        n.disabled = true;
+        n.mutedAll = true;
+      }
+    }
+  }
   // 这条被单独关掉过的，重排不许把它复活
   if (old && old.custom && old.disabled) {
     const i = base.findIndex((n) => n && n.kind === CHASE_KIND);
@@ -539,10 +568,12 @@ async function cmdSave() {
   }
 
   const nowMs = Date.now();
+  const saveAt = new Date(nowMs).toISOString();
   const rows = [];
   const dropped = [];
   list.forEach((raw, idx) => {
     const row = normalize(raw, idx, sharedSource);
+    if (!row.created_at) row.created_at = saveAt;
     if (tooOld(row.due_at, nowMs)) {
       dropped.push({ ...row, reason: `截止时间早于 ${MAX_PAST_HOURS} 小时前，判定为历史通知` });
     } else {
@@ -662,6 +693,13 @@ async function cmdList() {
       .slice(0, limit);
   }
 
+  // 旧计划/改截止后可能留下「未来节点 sent=true」的脏状态：显示和巡检前先修回来
+  const fixNow = Date.now();
+  rows = (rows || []).map((r) => {
+    const rep = pure.repairFutureAuto(r.remind_plan, fixNow);
+    return rep.changed ? { ...r, remind_plan: rep.plan } : r;
+  });
+
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify(rows || [], null, 2));
     return;
@@ -672,7 +710,7 @@ async function cmdList() {
     return;
   }
   for (const r of rows) {
-    const next = (r.remind_plan || []).filter((n) => n.kind !== MUTED_KIND).find((n) => !n.sent);
+    const next = (r.remind_plan || []).filter((n) => n.kind !== MUTED_KIND).find((n) => !n.sent && !n.disabled);
     console.log(
       `${r.title} | 截止 ${fmtLocal(r.due_at)} | 下次提醒 ${next ? fmtLocal(next.at) : "无"} | ${r.status}` +
         (all ? ` | id=${r.id}` : "")
@@ -905,9 +943,13 @@ async function runDue() {
   if (await hasColumn("repeat")) dueCols += ",repeat";
   const canParent = await hasColumn("parent_id");
   if (canParent) dueCols += ",parent_id";
-  const rows = USE_SUPABASE
+  const rawRows = USE_SUPABASE
     ? await sb(`tasks?select=${dueCols}&status=in.(pending,snoozed)`)
     : readLocal().filter((r) => ["pending", "snoozed"].includes(r.status));
+  const rows = (rawRows || []).map((r) => {
+    const rep = pure.repairFutureAuto(r.remind_plan, now);
+    return rep.changed ? { ...r, remind_plan: rep.plan } : r;
+  });
 
   // 子任务弹窗要写「大任务·小任务」：先把父任务名查出来
   const parentIds = [...new Set((rows || []).map((r) => r.parent_id).filter(Boolean))];
@@ -933,6 +975,7 @@ async function runDue() {
   const softCand = [];
   // 已经在屏幕上的不重复弹
   const showing = readShowing(now);
+  const autoOn = readAutoSettings().autoRemind;
   for (const r of rows || []) {
     const plan = Array.isArray(r.remind_plan) ? r.remind_plan : [];
 
@@ -944,9 +987,19 @@ async function runDue() {
       chaseHits.push({ task: r, dueNodes: [chaseNode], chase: true });
       continue;
     }
+    // 「关闭本条提醒」是任务级静音：自动和手动都不巡检；追杀时刻另有开关，不在这里静音
+    if (pure.isTaskMuted(plan)) continue;
     if (showing.has(r.id)) continue;
 
-    const remaining = plan.filter((n) => n && isReminder(n) && n.kind !== CHASE_KIND && !n.sent);
+    const remaining = plan.filter(
+      (n) =>
+        n &&
+        isReminder(n) &&
+        n.kind !== CHASE_KIND &&
+        !n.sent &&
+        // 全局自动提醒关掉后，旧计划里没来得及清掉的自动节点也不能再弹
+        (autoOn || !/^(?:h\d+|d\d+|today|day0)$/.test(String(n.kind)))
+    );
     if (!remaining.length) continue;
     const first = remaining
       .slice()
@@ -1011,15 +1064,19 @@ async function runDue() {
 
   // 先温和后追杀（规则⑥）：remind.mjs 看到 soft 开头，会把 tail 里的 chase 留到温和关闭后接力
   let hits = [...softHits, ...chaseLead];
-  const allHits = [...chaseHits, ...softHits];
-  if (dnd.until > now && softHits.length) {
-    if (!dry) {
+  let dndFallback = [];
+  if (dnd.until > now) {
+    if (softHits.length && !dry) {
       try {
         await cmdDueMark(softHits, now);
       } catch {}
     }
-    hits = chaseHits;
+    // 勿扰期间普通温和节点全部吞掉；只保留 40 / 5 分钟两档兜底。
+    // 这两档是伪节点，不写回 remind_plan，只用于本轮开小窗。
+    dndFallback = dndHits(rows || [], dnd, now, showing, dry);
+    hits = [...chaseHits, ...dndFallback];
   }
+  const allHits = [...chaseHits, ...softHits, ...dndFallback];
 
   const asJson = process.argv.includes("--json");
   const outFile = argOf("--out");
@@ -1055,6 +1112,7 @@ async function runDue() {
         label_kind: last.kind,
         // v2：soft = 温和卡片，chase = 追杀页
         mode: h.chase ? "chase" : "soft",
+        dnd: !!h.dnd,
         chase_at: h.chase ? last.at : (chaseNodeOf(h.task.remind_plan) || {}).at || null,
         chase_text: chaseText(chaseMinutesOf(h.task.remind_plan)),
         next_at: h.chase ? null : (nextRemindNode(restPlan) || {}).at || null,
@@ -1255,6 +1313,25 @@ async function cmdPurgeDone() {
 }
 
 /**
+ * 一键清除回收站：永久删掉所有 status=dropped 的任务。
+ * 备忘的回收站由面板本地 keep-trash.json 管，面板再补一刀。
+ */
+async function cmdPurgeTrash() {
+  if (USE_SUPABASE) {
+    const rows = await sb("tasks?select=id&status=eq.dropped");
+    const n = (rows || []).length;
+    if (n) await sb("tasks?status=eq.dropped", { method: "DELETE", headers: { Prefer: "return=minimal" } });
+    console.log(JSON.stringify({ ok: true, removed: n }));
+    return;
+  }
+  const rows = readLocal();
+  const keep = rows.filter((r) => r.status !== "dropped");
+  const removed = rows.length - keep.length;
+  writeLocal(keep);
+  console.log(JSON.stringify({ ok: true, removed }));
+}
+
+/**
  * 一键清除：把「已逾期」整批删掉。
  *
  * 判据必须和面板一致，不能简单写成 due_at < now —— 那样会把「一个大任务里
@@ -1335,15 +1412,18 @@ async function cmdDelete() {
     await sb("tasks?id=in.(" + ids.map(encodeURIComponent).join(",") + ")", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "dropped" }),
+      body: JSON.stringify({ status: "dropped", updated_at: new Date().toISOString() }),
     });
     console.log(kids.length ? `已删除 ${id}（连同 ${kids.length} 个小任务）` : `已删除 ${id}`);
   } else {
     const rows = readLocal();
+    const at = new Date().toISOString();
     let removed = 0;
     for (const r of rows) {
       if (r.id === id || r.parent_id === id) {
         r.status = "dropped";
+        r.deleted_at = at;
+        r.updated_at = at;
         removed++;
       }
     }
@@ -1579,32 +1659,47 @@ async function cmdDigest() {
 
   const nowMs = Date.now();
   const t = bjParts(nowMs);
-  const key = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const key = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   const todayKey = key(t.y, t.m, t.d);
 
   const settings = readSettingsFile();
-  if (String(settings.lastDigest || "") === todayKey) return emit([]);
+  const pending = /^\d{4}-\d{2}-\d{2}$/.test(String(settings.pendingDigest || ""))
+    ? String(settings.pendingDigest)
+    : "";
+  if (!pending && String(settings.lastDigest || "") === todayKey) return emit([]);
 
   const digestAt = /^\d{1,2}:\d{2}$/.test(String(settings.digestAt || "")) ? String(settings.digestAt) : "22:00";
   const [digestHour, digestMinute] = digestAt.split(":").map(Number);
-  const todayDigest = bjTime(t.y, t.m, t.d, digestHour, digestMinute);
-  let ty = t.y;
-  let tm = t.m;
-  let td = t.d;
-  if (nowMs < todayDigest) {
-    const y = bjParts(nowMs - 86400e3);
-    ty = y.y;
-    tm = y.m;
-    td = y.d;
+  let dayKey;
+  let dayStart;
+  let dayEnd;
+  if (pending) {
+    const [py, pm, pd] = pending.split("-").map(Number);
+    dayKey = pending;
+    dayStart = bjTime(py, pm - 1, pd, 0, 0);
+    dayEnd = dayStart + 86400e3;
+    if (nowMs - dayEnd > 36 * 3600e3 || String(settings.lastDigest || "") === dayKey) {
+      writeSettingsFile({ ...settings, pendingDigest: "" });
+      return emit([]);
+    }
+  } else {
+    const todayDigest = bjTime(t.y, t.m, t.d, digestHour, digestMinute);
+    let ty = t.y;
+    let tm = t.m;
+    let td = t.d;
+    if (nowMs < todayDigest) {
+      const y = bjParts(nowMs - 86400e3);
+      ty = y.y;
+      tm = y.m;
+      td = y.d;
+    }
+    // 再往前就不补了
+    if (nowMs - bjTime(ty, tm, td, digestHour, digestMinute) > 36 * 3600e3) return emit([]);
+    dayKey = key(ty, tm, td);
+    if (String(settings.lastDigest || "") === dayKey) return emit([]);
+    dayStart = bjTime(ty, tm, td, 0, 0);
+    dayEnd = dayStart + 86400e3;
   }
-  // 再往前就不补了
-  if (nowMs - bjTime(ty, tm, td, digestHour, digestMinute) > 36 * 3600e3) return emit([]);
-
-  const dayKey = key(ty, tm, td);
-  if (String(settings.lastDigest || "") === dayKey) return emit([]);
-
-  const dayStart = bjTime(ty, tm, td, 0, 0);
-  const dayEnd = dayStart + 86400e3;
 
   const canCreated = USE_SUPABASE ? await hasColumn("created_at") : true;
   if (!canCreated) return emit([]);
@@ -1617,7 +1712,19 @@ async function cmdDigest() {
     const at = Date.parse(r.created_at || "");
     return Number.isFinite(at) && at >= dayStart && at < dayEnd;
   });
-  if (!fresh.length) return emit([]);
+  if (!fresh.length) {
+    if (pending) writeSettingsFile({ ...settings, pendingDigest: "" });
+    return emit([]);
+  }
+
+  // 勿扰：22:00 的汇总不弹，也不记 lastDigest；先记下待发日期，等勿扰结束再补。
+  const dnd = currentDnd(nowMs);
+  if (dnd.until > nowMs) {
+    if (String(settings.pendingDigest || "") !== dayKey) {
+      writeSettingsFile({ ...settings, pendingDigest: dayKey });
+    }
+    return emit([]);
+  }
 
   const items = fresh
     .map((r) => ({
@@ -1638,7 +1745,7 @@ async function cmdDigest() {
     }))
     .sort((a, b) => String(a.due_at || "9999").localeCompare(String(b.due_at || "9999")));
 
-  writeSettingsFile({ ...settings, lastDigest: dayKey });
+  writeSettingsFile({ ...settings, lastDigest: dayKey, pendingDigest: "" });
   emit([{ type: "digest", date: dayKey, items }]);
   if (!asJson && !outFile) console.log(`今日新增 ${items.length} 条`);
 }
@@ -1899,7 +2006,22 @@ async function cmdSubtasks() {
 
     // 时间兜底：模型没给 / 给到父截止之后，就用父截止
     let dueMs = row.due_at ? Date.parse(row.due_at) : NaN;
-    if (!Number.isFinite(dueMs) || dueMs > (parentDueMs ?? Infinity) ) dueMs = parentDueMs;
+    if (!Number.isFinite(dueMs) || dueMs > (parentDueMs ?? Infinity)) dueMs = parentDueMs;
+    // 模型经常把「08:00」写成今天的 ISO：父截止在明天时，这个 08:00 应该是明天。
+    // 如果算出来已经过去、而父截止还没到，就往后顺延整天，直到落在 now 之后且早于父截止。
+    if (
+      Number.isFinite(dueMs) &&
+      dueMs < nowMs + 5 * 60e3 &&
+      Number.isFinite(parentDueMs) &&
+      parentDueMs > nowMs + 5 * 60e3
+    ) {
+      let cand = dueMs;
+      for (let k = 0; k < 8; k++) {
+        cand += 86400e3;
+        if (cand >= nowMs + 5 * 60e3) break;
+      }
+      if (cand < parentDueMs) dueMs = cand;
+    }
     if (Number.isFinite(dueMs) && dueMs < nowMs + 5 * 60e3) dueMs = nowMs + 30 * 60e3;
     row.due_at = Number.isFinite(dueMs) ? new Date(dueMs).toISOString() : null;
     row.remind_plan = buildRemindPlan(row.due_at, nowMs);
@@ -1947,7 +2069,7 @@ async function cmdSubtasks() {
     const nextPlan = [
       ...planMeta(parent.remind_plan).custom,
       { kind: MUTED_KIND, at: MUTED_AT, label: "自动提醒已关闭", sent: true },
-    ].sort((a, b) => a.at.localeCompare(b.at));
+    ].sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
     if (USE_SUPABASE) {
       await sb(`tasks?id=eq.${encodeURIComponent(parent.id)}`, {
         method: "PATCH",
@@ -2135,10 +2257,58 @@ async function cmdRemind() {
       // 恢复自动时保留已经响过的档（sent=true），只补缺失的那些，免得一开就重弹
       const have = new Set(plan.filter((n) => n.kind !== "custom").map((n) => n.kind));
       for (const n of buildRemindPlan(row.due_at)) if (!have.has(n.kind)) plan.push(n);
+      // 旧计划里未来节点却标了已响：重新打开自动提醒时一并修掉
+      plan = pure.repairFutureAuto(plan, now).plan;
     } else {
       // 关自动提醒只清自动档，任务类型哨兵得跟着走，不然卡片按钮会退回猜的
       plan = withShape(plan.filter((n) => n.kind === "custom"), shapeOf(plan));
       plan.push({ kind: MUTED_KIND, at: MUTED_AT, label: "自动提醒已关闭", sent: true });
+    }
+    changed = true;
+  }
+
+  // 逐条关闭/打开某一档自动提醒：节点留在计划里，只打 disabled 标记
+  const nodeOff = argOf("--node-off");
+  const nodeOn = argOf("--node-on");
+  if (nodeOff || nodeOn) {
+    const kind = String(nodeOff || nodeOn || "").trim();
+    const n = plan.find((x) => x && x.kind === kind);
+    if (!n) throw new Error(`没找到这一档：${kind}`);
+    if (nodeOff) n.disabled = true;
+    else delete n.disabled;
+    changed = true;
+  }
+
+  // 关闭本条全部提醒：自动档和手动档一起停，但保留节点，重新打开时能恢复。
+  // 追杀时刻不在这里动 —— 它有自己的「这条不追杀」开关。
+  const muteRaw = argOf("--mute");
+  if (muteRaw !== null) {
+    const on = !/^(off|0|false|no)$/i.test(String(muteRaw));
+    if (on) {
+      for (const n of plan) {
+        if (!n || n.kind === CHASE_KIND || n.kind === MUTED_KIND) continue;
+        if (n.kind === SHAPE_KIND || n.kind === SUPERVISE_KIND || n.kind === PROMISE_KIND) continue;
+        if (!n.disabled) {
+          n.disabled = true;
+          n.mutedAll = true;
+        }
+      }
+      plan = plan.filter((n) => n.kind !== MUTED_KIND);
+      plan.push({ kind: MUTED_KIND, at: MUTED_AT, label: "本条提醒已关闭", sent: true, all: true });
+    } else {
+      plan = plan.filter((n) => !(n.kind === MUTED_KIND && n.all));
+      for (const n of plan) {
+        if (n && n.mutedAll) {
+          delete n.disabled;
+          delete n.mutedAll;
+        }
+      }
+      // 之前先关过自动档的话，节点可能已经不在计划里了，重新打开时补回来
+      if (row.due_at && !plan.some((n) => n && /^(?:h\d+|d\d+|today|day0)$/.test(String(n.kind)))) {
+        for (const n of buildRemindPlan(row.due_at)) {
+          if (!plan.some((x) => x && x.kind === n.kind)) plan.push(n);
+        }
+      }
     }
     changed = true;
   }
@@ -2148,7 +2318,7 @@ async function cmdRemind() {
     changed = true;
   }
 
-  plan.sort((a, b) => a.at.localeCompare(b.at));
+  plan.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
   if (changed) await savePlan(id, plan);
 
   const meta = planMeta(plan);
@@ -2553,7 +2723,7 @@ async function cmdChaseDefault() {
  *  chase <id>                        看
  *  chase <id> --minutes 120          这条改成截止前 120 分钟（单独设定）
  *  chase <id> --at "2026-11-25T14:00:00+08:00"  按一个具体时刻换算
- *  chase <id> --off                  这条不拦
+ *  chase <id> --off                  这条不追杀
  *  chase <id> --reset                恢复跟随全局默认
  */
 async function cmdChase() {
@@ -2664,7 +2834,18 @@ async function cmdTrash() {
     );
     console.log(JSON.stringify(rows || []));
   } else {
-    console.log(JSON.stringify(readLocal().filter((r) => r.status === "dropped")));
+    const rows = readLocal()
+      .filter((r) => r.status === "dropped")
+      .map((r) => ({ ...r, deleted_at: r.deleted_at || r.updated_at || null }))
+      .sort((a, b) => {
+        const am = Date.parse(a.deleted_at || "");
+        const bm = Date.parse(b.deleted_at || "");
+        if (Number.isFinite(am) && Number.isFinite(bm)) return bm - am;
+        if (Number.isFinite(am)) return -1;
+        if (Number.isFinite(bm)) return 1;
+        return 0;
+      });
+    console.log(JSON.stringify(rows));
   }
 }
 
@@ -2680,14 +2861,19 @@ async function cmdRestore() {
     await sb("tasks?id=in.(" + ids.map(encodeURIComponent).join(",") + ")", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "pending" }),
+      body: JSON.stringify({ status: "pending", updated_at: new Date().toISOString() }),
     });
     console.log(ids.length > 1 ? `已恢复 ${id}（连带 ${ids.length - 1} 个小任务）` : `已恢复 ${id}`);
   } else {
     const rows = readLocal();
     let n = 0;
     for (const r of rows) {
-      if (r.id === id || r.parent_id === id) { r.status = "pending"; n++; }
+      if (r.id === id || r.parent_id === id) {
+        r.status = "pending";
+        r.deleted_at = null;
+        r.updated_at = new Date().toISOString();
+        n++;
+      }
     }
     writeLocal(rows);
     console.log(n ? `已恢复 ${id}` : "没找到这条 id");
@@ -2702,6 +2888,7 @@ async function cmdRestore() {
   if (cmd === "digest") return cmdDigest();
   if (cmd === "status") return cmdStatus();
   if (cmd === "purge-done") return cmdPurgeDone();
+  if (cmd === "purge-trash") return cmdPurgeTrash();
   if (cmd === "purge-overdue") return cmdPurgeOverdue();
   if (cmd === "snooze") return cmdSnooze();
   if (cmd === "promise") return cmdPromise();

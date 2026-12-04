@@ -91,7 +91,7 @@ async function submit() {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ type: "ack", challengeId: q.id, answer }),
   }).then((x) => x.json()).catch(() => ({ ok: false, message: "请求失败" }));
-  if (r.ok) { window.close(); return; }
+  if (r.ok) { if (r.next) location.reload(); else window.close(); return; }
   $("#qerr").textContent = r.message || "不对，换一道";
   q = null;
   openQ();
@@ -99,6 +99,9 @@ async function submit() {
 $("#roachDone").onclick = openQ;
 $("#qgo").onclick = submit;
 $("#ans").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+
+/* 心跳：让 remind.mjs 知道窗口还活着。没有它，Edge 启动器一退出就会被误判成闪退。 */
+setInterval(() => { fetch("/ping", { cache: "no-store" }).catch(() => {}); }, 1500);
 
 (async () => {
   st = await (await fetch("/state")).json();

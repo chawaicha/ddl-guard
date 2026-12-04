@@ -8,3 +8,5 @@ data/
 .wrangler/
 .DS_Store
 Thumbs.db
+ddl-guard/bin/*.exe
+ddl-guard-supervise/public/config.js
